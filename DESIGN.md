@@ -1,0 +1,487 @@
+# Out-Coached — Design
+
+Play-along "be the coach" game: while watching (TV) or listening to (radio) a live
+football game, players predict the next play — run or pass, and the specific
+outcome — and wager play-credits on it. A human **operator**, listening to the
+lowest-latency feed available (home radio network), drives the game clock by
+signaling the start of each play and entering its result afterward.
+
+Not covered here (explicitly deferred by the product owner): tuning of the outcome
+buckets (play-testing and statistical analysis later), kickoff/special-teams
+predictions, real-money wagering.
+
+> **Legal note:** everything below assumes free-to-play credits with no cash-out.
+> If credits ever become redeemable, this becomes regulated gambling (state-by-state
+> licensing, geofencing, KYC) and both the architecture and the Firebase ToS
+> position need re-evaluation. Flagged once here, ignored elsewhere.
+
+---
+
+## 1. Roles
+
+| Role | Client | Responsibilities |
+|---|---|---|
+| Player | Android app | Pick run/pass + outcome bucket, set stake, watch balance and leaderboards |
+| Operator | Same Android app, role-gated screen | Signal snap / flags, enter play results, mark quarter/half/OT/game boundaries, correct mistakes |
+| Backend | Firebase (audited in §5) | Timestamping, lock enforcement, settlement math, balances, leaderboards |
+
+The operator is a trusted human. They should not also play in the game they
+operate (see §8, anti-cheat).
+
+---
+
+## 2. The timing problem (core design driver)
+
+The exact start time of a play is unknowable in advance: play clocks (25/40s),
+timeouts, commercial breaks, and hurry-up offenses all move it. Broadcast delays
+make it worse — TV runs ~7–50 s behind live (50 s observed at a Super Bowl);
+home-network radio runs ~2–7 s behind.
+
+**Consequence: the app cannot close betting *before* the snap on a schedule. It
+must close betting *retroactively*.**
+
+### 2.1 Retroactive lock
+
+1. Every wager write (and every *change* to a wager) gets a **server-assigned
+   timestamp**. Client clocks are never trusted.
+2. When the operator hears the snap, they hit **SNAP**. The backend records
+   `snapAt` (again server-assigned) and the play transitions to LOCKED.
+3. The cutoff is computed backward: `cutoffAt = snapAt − lockWindowSeconds`
+   (configurable per game, default **10 s**; see 2.3 for the 10 vs 15 analysis).
+4. At settlement, the wager that counts for each player is **the latest revision
+   with timestamp ≤ cutoffAt**. A change made after the cutoff doesn't void the
+   player's wager — it simply doesn't apply; the previous in-time revision stands.
+   If the player's *first* wager on the play is after the cutoff, they have no
+   wager on that play (stake never leaves their balance — see §4.4).
+
+This makes lock enforcement a pure data question ("what was true 10 s before the
+snap signal?") rather than a race between an in-flight write and a lock message.
+There is nothing to race: late writes land, they just don't count.
+
+### 2.2 UX consequence: the "safe" indicator
+
+Because the cutoff is retroactive, a player never knows the deadline in advance.
+The app should make the model honest and legible:
+
+- A pick that was placed/changed less than `lockWindow` seconds ago is shown as
+  **"pending"** (e.g., amber, with a small aging ring). If the snap happens now,
+  this revision won't count.
+- Once a revision has aged past `lockWindow` without a snap, it flips to
+  **"locked in"** (green). This is client-side cosmetics driven by the same rule
+  the server applies, so it's occasionally wrong by clock skew — acceptable,
+  since the server ruling is what pays.
+- After the SNAP signal arrives, the play shows **LOCKED** and inputs disable.
+
+TV viewers will routinely see "Play #47 locked" while their screen still shows
+play #46 — that's inherent to the delay and should be presented matter-of-factly
+(play number + game clock/period as entered by the operator), not hidden.
+
+### 2.3 Lock window: 10 s vs 15 s
+
+Let `d` = operator's radio delay (~2–7 s) and `r` = operator reaction time
+(~0.5–1.5 s). The operator clicks at `T_snap + d + r`, so the effective cutoff
+relative to the **true** snap is:
+
+```
+effective cutoff = T_snap − (N − d − r)
+```
+
+| N (window) | d=3, r=1 | d=7, r=1.5 |
+|---|---|---|
+| 10 s | 6 s before true snap | 1.5 s before true snap |
+| 15 s | 11 s before true snap | 6.5 s before true snap |
+
+Cheat vectors and what they can see:
+
+- **TV viewers (the audience):** 7–50 s behind. No edge; any positive effective
+  cutoff defeats them entirely.
+- **Another radio listener:** same feed as the operator. With N=10 and a slow
+  operator, the margin shrinks toward ~1–2 s — a colluding listener can't see
+  the play develop, but could react to pre-snap audio ("they're lining up
+  heavy"). N=15 keeps ≥6 s of margin even in the worst case.
+- **Someone at the stadium / low-latency data feed:** sees the huddle break and
+  formation, which leaks run/pass information roughly 5–15 s pre-snap. N=10
+  does not reliably beat a formation read; N=15 mostly does.
+
+**Recommendation:** ship with `lockWindowSeconds` configurable per game,
+default 10 for friendly groups (more time to fiddle with picks), 15 for
+anything with strangers or prizes. Also configurable: which feed the operator
+uses is a policy matter — the shortest-delay feed available is always correct.
+
+A hurry-up offense can snap ~15–20 s after the previous play ends. With result
+entry taking the operator ~5–10 s, players may get only a few seconds of open
+window on those plays, and with N=15 some plays will be un-bettable. That is
+acceptable and correct behavior — the alternative is a cheatable window.
+
+---
+
+## 3. Play lifecycle
+
+One state machine per play, driven entirely by operator actions:
+
+```
+                 operator: SNAP
+   ┌──────┐    (snapAt recorded,     ┌────────┐   operator enters    ┌──────────┐
+   │ OPEN │ ─────────────────────▶   │ LOCKED │ ────────────────▶    │ SETTLING │
+   └──────┘  cutoff = snapAt − N     └────────┘  type + bucket       └──────────┘
+      ▲                                   │                               │
+      │                                   │ operator: VOID                │ settlement
+      │        next play auto-created     ▼ (penalty wiped play,          ▼ function done
+      │        in OPEN state         ┌────────┐  refund all)         ┌─────────┐
+      └───────────────────────────── │ VOIDED │ ◀─────────────────── │ SETTLED │
+                                     └────────┘   operator: UNDO      └─────────┘
+                                                  (reverse + re-enter)
+```
+
+- **OPEN:** wagers accepted and freely changeable. Opens automatically when the
+  previous play settles (or is voided), and at game start / after period breaks.
+- **LOCKED:** snap signaled. No UI input. The operator now has a backlog to
+  enter: play type (run/pass) then result bucket. This takes as long as it
+  takes; players just see "waiting for result."
+- **SETTLING → SETTLED:** backend computes payouts (§4), updates balances and
+  leaderboards, writes an immutable result onto the play. The next play opens.
+- **VOID:** for plays nullified by penalty or operator misfire (hit SNAP on a
+  false start, etc.). All stakes on the play are refunded in full.
+- **UNDO:** the operator can reverse the *most recent* settled play (wrong
+  bucket entered, etc.). Settlement is reversed via the ledger (§6) and the play
+  returns to LOCKED for re-entry. Only the latest play is undoable from the UI;
+  older corrections are a manual/admin operation.
+- **FLAG:** a marker the operator can drop when flags fly, purely informational
+  for players ("under review") until resolved as stands / VOID.
+
+The operator also emits **period markers** — end of Q1/Q2 (half)/Q3/Q4,
+overtime start/end, and **game end** (freezes the game, publishes final
+leaderboards). Markers are events on the game, not play states.
+
+### 3.1 Outcome buckets (initial, tuning deferred)
+
+- **Run:** loss of yards · 0 yards · 1 · 2 · 3 · 4 · 5+ yards (7 buckets)
+- **Pass:** interception · sack · scramble · incompletion · loss of yards ·
+  0 yards · 1–3 · 4–8 · 9–15 · 16+ yards (10 buckets)
+
+Operator classification rules (judgment calls the operator resolves, worth
+putting in an operator help sheet):
+
+- *Scramble* = called pass, QB forced to run, gained ≥ 0 yards. A QB run for a
+  loss behind the line is a *sack* by NFL convention; follow that.
+- Designed QB runs, RPOs kept by the QB, and end-arounds count as **run**.
+- Yardage is official gain/loss as the radio crew announces it.
+
+Buckets live in a config document, not in code, so ranges can be tuned later
+without an app release (client renders whatever bucket list the game config
+carries).
+
+---
+
+## 4. Wagering and settlement (parimutuel)
+
+### 4.1 What a player submits per play
+
+One pick — a type (run/pass) and one bucket within that type — plus **two
+stakes**: a *type stake* and a *result stake*. The UI defaults the two stakes
+equal with a single amount field and an "advanced" split, so the common path
+feels like one bet. (Rationale: the spec pools types and results separately with
+independent win conditions; independent stakes fall out naturally and let a
+player go big on run/pass while taking a flyer on the bucket. Easy to collapse
+to a single stake later if play-testing says two numbers is too fiddly.)
+
+Stakes are deducted from balance when the play settles, not when placed
+(see §4.4). A player may skip a play entirely, or stake 0 on one of the pools.
+
+### 4.2 Pools
+
+Per play, exactly two pools:
+
+- **Type pool** = sum of all type stakes (run bettors + pass bettors together).
+- **Result pool** = sum of all result stakes across *all 16 buckets* (run and
+  pass buckets share one pool — per spec, "the winning result bet splits all
+  the result bets").
+
+### 4.3 Payout
+
+Winners split the whole pool pro-rata; losers lose their stake:
+
+```
+payout_i = floor( TotalPool × stake_i / TotalWinningStakes )
+```
+
+Applied independently to the type pool and the result pool. Worked example,
+type pool: stakes are Run: A=100, B=50; Pass: C=200, D=50. Pool=400. Play is a
+run → winning stakes=150. A gets ⌊400×100/150⌋=266, B gets ⌊400×50/150⌋=133.
+C and D lose 200 and 50. Note A and B's combined winnings (399) < 400: integer
+**breakage** from the floor is burned (standard parimutuel practice; keeps the
+math simple and never overpays the pool).
+
+Edge cases (all decided here so settlement is deterministic):
+
+- **No winners in a pool** (nobody picked the winning bucket): that pool is a
+  push — every stake in it is refunded. (Alternative: carry the pool over to
+  the next play as a jackpot. Fun, but adds cross-play state; revisit after
+  play-testing.)
+- **Everyone wins:** formula degenerates to everyone getting their stake back
+  (pool = winning stakes). No special case needed.
+- **Voided play:** full refund of both pools.
+- Credits are **integers**. Minimum stake 1, maximum stake = current balance
+  (no debt). New players start with a configurable grubstake (e.g., 1,000).
+- **Busted players** (balance 0): can still make picks with 0 stakes so they
+  stay on the accuracy leaderboard; optionally a per-half 100-credit top-up for
+  busted players so nobody sits out — config flag, default on for friendly games.
+
+### 4.4 Deduct-at-settlement, not at placement
+
+Stakes are *reserved* client-side for display but actually moved only during
+settlement, because until the retroactive cutoff is known, we don't know which
+revision of the wager counts. Settlement debits the counted stake and credits
+any payout in one atomic ledger entry per player per play. The app shows
+"available = balance − pending stakes" so players can't visually double-spend;
+the server enforces `stake ≤ balance` at settlement (clamping to balance if a
+concurrent settlement reduced it — with per-play sequencing, §6, this is rare).
+
+---
+
+## 5. Backend: Firebase — the audit
+
+The proposal on the table is Firebase. Verdict up front: **a good fit for this
+product at this stage, with three hard conditions.** The latency tolerance
+("fair amount of latency involved", "delays are fine") is exactly the profile
+Firebase serves well, and the real-time fan-out (play state, balances,
+leaderboards to every phone) is its core competence.
+
+### 5.1 What Firebase gives us cheaply
+
+- **Real-time listeners** (Firestore snapshot listeners): play state changes,
+  balance updates, and leaderboard refreshes push to all clients in typically
+  200–600 ms with zero connection-management code. This is the whole
+  "real-time app" requirement, solved.
+- **Auth**: anonymous sign-in to start playing instantly, upgradeable to
+  Google sign-in to keep a persistent identity. Custom claims gate the
+  operator role.
+- **Offline behavior that helps us**: Firestore's offline queue holds a wager
+  written in a dead spot and syncs it later — and because `serverTimestamp()`
+  is assigned *at sync time*, a delayed wager is automatically and correctly
+  judged late. The platform's default behavior enforces our rule.
+- **FCM** for "game starting" notifications; **Crashlytics/Analytics** for the
+  later play-testing phase, which the spec explicitly anticipates.
+- Near-zero ops for a nights-and-weekends project; free tier covers small
+  friendly games entirely.
+
+### 5.2 The three hard conditions
+
+1. **All money math runs in Cloud Functions.** Security rules can validate
+   writes but cannot compute parimutuel splits or maintain balances. Clients
+   must never write balances, payouts, pools, or play results. Settlement,
+   void/refund, undo, and leaderboard computation are Functions triggered by
+   the operator's state transitions. If this discipline slips, the game is
+   trivially cheatable.
+2. **All timestamps are server-assigned.** Wager writes must use
+   `FieldValue.serverTimestamp()`, and security rules must *enforce* it
+   (`request.resource.data.placedAt == request.time`) so a client can't
+   backdate a pick. Same for `snapAt`. Client clocks appear nowhere in any
+   ruling.
+3. **Wager history is append-only.** Changing a pick writes a new revision
+   document; nothing is ever updated or deleted (rules: `allow update, delete:
+   if false` on revisions). This gives the retroactive-cutoff rule its data
+   ("latest revision ≤ cutoff") and gives disputes an audit trail for free.
+
+### 5.3 Known Firebase risks, and why they're acceptable here
+
+- **Hot-document write limits** (~1 sustained write/s per doc): a naive design
+  keeps a live "pool total" counter that every wager increments — that document
+  melts under a betting rush. **Mitigation: don't keep live pool totals.**
+  Pools are computed once, at settlement, by reading the play's wager
+  revisions. If a live "pot size" display is wanted later, use an aggregation
+  query or sharded counters — cosmetic, not authoritative.
+- **Read costs scale with listeners × updates.** Each player listens to ~4
+  documents (current play, own player doc, leaderboard doc, game doc). At 500
+  players and ~130 plays/game, that's on the order of a few hundred thousand
+  reads per game — single-digit dollars. Fine. At tens of thousands of
+  concurrent players, revisit (RTDB for the fan-out docs, or a WebSocket tier).
+- **Cloud Functions cold starts** (100 ms–2 s): only on the settlement path,
+  which the product explicitly tolerates being slow. Keep the SNAP hot path
+  function-free: SNAP is a plain Firestore write by the operator; `snapAt`
+  truth is the rule-enforced server timestamp, and clients react to the
+  document change directly. A function *may* trail behind to compute
+  `cutoffAt`, but nothing latency-critical waits on it.
+- **No transactions across settlement scale?** Firestore transactions cap at
+  500 writes. Settlement for hundreds of players uses batched writes driven by
+  an idempotent function (see §6 sequencing) rather than one giant transaction.
+  Idempotency (settlement keyed by playId, ledger entries keyed by
+  playId+playerId) makes retries safe.
+- **Vendor lock-in / query weakness**: real, but the domain model here (games,
+  plays, wagers, ledger) is plain documents; a later migration to
+  Postgres + Cloud Run is mechanical. The stats analysis the spec defers is
+  better done by exporting Firestore → BigQuery (one-click extension) anyway.
+
+### 5.4 Firestore vs Realtime Database, and alternatives considered
+
+- **Firestore over RTDB** as the primary store: better queries (needed for
+  "latest revision ≤ cutoff" and settlement scans), saner security rules,
+  per-document listeners. RTDB's lower latency/cost would only matter for the
+  play-state fan-out at large scale — a targeted later optimization, not a
+  starting choice.
+- **Custom backend (Cloud Run/Fly + Postgres + WebSockets):** more control,
+  real transactions, no per-read pricing — and weeks more work: connection
+  management, auth, offline handling, push. Right answer if/when this becomes
+  real-money or >10k concurrent; wrong first move.
+- **Cloudflare Durable Objects:** genuinely elegant fit (one object per game =
+  natural serialization point for settlement), worth noting as the scale-up
+  path. But Firebase's Android SDK + Auth + offline story wins for time-to-
+  playable.
+
+**Audit conclusion: proceed with Firebase** (Firestore + Cloud Functions +
+Auth + FCM), holding the three conditions in §5.2 as non-negotiable review
+criteria on every PR.
+
+---
+
+## 6. Data model (Firestore)
+
+```
+games/{gameId}
+  status: scheduled | live | halftime | final
+  config: { lockWindowSeconds: 10, grubstake: 1000, minStake: 1,
+            buckets: {run: [...], pass: [...]}, bustedTopUp: true }
+  currentPlayId, period, operatorUids: [...]
+
+games/{gameId}/plays/{playId}          // playId = zero-padded sequence number
+  state: open | locked | settling | settled | voided
+  openedAt, snapAt, cutoffAt           // server timestamps
+  result: { type: run|pass, bucket: "4-8" }        // written by operator
+  settlement: { typePool, resultPool, typeWinners, resultWinners,
+                settledAt, reversedBy? }           // written by function
+
+games/{gameId}/plays/{playId}/wagers/{autoId}      // APPEND-ONLY revisions
+  playerUid, typePick, bucketPick, typeStake, resultStake
+  placedAt: serverTimestamp            // rules-enforced == request.time
+
+games/{gameId}/players/{uid}
+  displayName, balance
+  stats: { typeBets, typeCorrect, typeWrong, resultCorrect }
+
+games/{gameId}/ledger/{playId_uid}     // APPEND-ONLY, idempotency key in the id
+  delta, balanceAfter, reason: settlement|refund|undo|topup, createdAt
+
+games/{gameId}/public/leaderboard      // single doc, all clients listen
+  topBalance: [ {uid, name, balance} × 10 ]
+  accuracy:   { mode: "perfect-count" | "top5",
+                perfectCount?, entries?: [ {uid, name, wrong} × 5 ],
+                tieNote?: "17 tied at 3 wrong" }
+  updatedAt
+```
+
+**Security rules, in brief:** players may only *create* wager revisions on the
+current OPEN play, only with their own uid, `stake ≤ 
+balance`, valid picks per the config buckets, and `placedAt == request.time`;
+no updates/deletes anywhere in wagers or ledger. Operators (custom claim +
+listed in `operatorUids`) may write play state transitions and results, and
+nothing financial. Balances, settlements, ledger, leaderboard: Cloud Functions
+only (Admin SDK bypasses rules; rules deny all client writes to these).
+
+**Settlement sequencing:** one settlement function invocation per play,
+triggered by the play document reaching `locked` + `result` present. It scans
+wager revisions, filters to latest-per-player ≤ `cutoffAt`, computes both
+pools, writes ledger entries and balance updates in batches (idempotent via
+ledger doc IDs), updates stats, recomputes the leaderboard doc, marks the play
+`settled`, and opens the next play. Plays settle strictly in sequence — the
+function refuses to settle play *n* if play *n−1* isn't settled/voided — which
+is what makes deduct-at-settlement (§4.4) and UNDO (reverse ledger entries of
+the latest play only) safe and simple.
+
+---
+
+## 7. Android app
+
+Kotlin, Jetpack Compose, MVVM, Firestore SDK with snapshot listeners (no
+polling anywhere). Anonymous auth on first launch. Min SDK ~26.
+
+### 7.1 Player: main prediction screen
+
+The screen players live on all game. Top to bottom:
+
+1. **Status strip:** play number, period, play state (OPEN / LOCKED / waiting
+   for result / result banner), balance, and available-to-stake.
+2. **Type selector:** big RUN / PASS segmented toggle. Instant switch — the
+   spec calls for run↔pass being easily changed, so switching types keeps the
+   stake and shows that type's bucket grid immediately.
+3. **Bucket grid:** 7 tiles (run) or 10 tiles (pass), one tap to select,
+   tap another to change. Grid comes from game config, not code.
+4. **Stake row:** single amount stepper (+ preset chips: 10/50/100/all-in),
+   expandable to the type/result split (§4.1).
+5. **Pick chip with safe-indicator:** current pick shown with the pending →
+   locked-in aging state (§2.2).
+
+Selection changes write a new wager revision. Writes are debounced ~500 ms so a
+player riffling through buckets doesn't spray documents; the debounce is safe
+because only the final revision would count anyway — but flush immediately on
+app background so a pick isn't lost.
+
+When the play LOCKS, inputs disable in place. When the result lands, a banner
+animates: outcome, right/wrong on each pool, payout, new balance — then the
+next play's OPEN state resets the grid (sticky previous pick as the default is
+a play-testing question; start with no default).
+
+Other screens: **Leaderboard** (renders the leaderboard doc; both boards,
+§8), **My history** (own wagers + ledger per play — the audit trail doubles as
+a feature), **Join game** (code or link).
+
+### 7.2 Operator screen (role-gated in the same app)
+
+Optimized for one thumb and ~zero glances away from the radio:
+
+- **SNAP** — a huge button, half the screen, active whenever the current play
+  is OPEN. Debounced against double-taps (second tap within 2 s ignored).
+- **FLAG** toggle — marks the current play under review.
+- **Result entry backlog:** after SNAP, the same RUN/PASS toggle + bucket grid
+  the players see (muscle-memory symmetry), then a confirm tap. Two to three
+  taps per play.
+- **Period bar:** End Q1 · Half · End Q3 · End Game · OT — with confirm dialogs
+  (these are rare and consequential; SNAP and result entry are frequent and
+  must not have confirm dialogs).
+- **UNDO last** (reverses the most recent settlement, §3) and **VOID play**,
+  both behind a confirm.
+
+Operator mis-taps are a *when*, not an *if* — SNAP misfire is fixed by VOID,
+wrong result by UNDO. Both are first-class, not admin backdoors.
+
+---
+
+## 8. Leaderboards & fairness
+
+Recomputed by the settlement function each play; one public doc (§6).
+
+- **Top 10 by balance.** Straightforward; ties share a rank.
+- **Best run/pass predictor** — fewest type-pool misses:
+  - Early game, many players at 0 wrong: show `"{N} players perfect through
+    {P} plays"` rather than an arbitrary top 5.
+  - Once the perfect set is small enough (≤ 5) or nonempty ranks emerge, show
+    top 5 by fewest wrong, with a tie line: `"…and 17 tied at 3 wrong"`.
+  - The doc carries a `mode` field so the client renders the right shape
+    without inferring.
+  - **Known gap, deferred:** "fewest wrong" favors players who skip plays
+    (skipped ≠ wrong). Fine for v1 per spec; once games exceed ~100 plays, add
+    a participation floor (e.g., picked ≥ 75 % of plays) or rank by most
+    *correct* — a play-testing decision.
+
+Anti-cheat summary: server timestamps + retroactive cutoff (§2), append-only
+wagers, function-only money writes, operator can't hold player balance in the
+game they operate (enforced in rules: `operatorUids` may not have a player doc
+with nonzero stakes in the same game). Collusion with a fast-feed friend is
+mitigated by the lock window (§2.3), not eliminated — parimutuel pools at least
+mean cheaters take money from the pool, not from the house.
+
+---
+
+## 9. Build order
+
+1. **Skeleton:** Firestore schema + rules; operator screen driving the play
+   state machine; player screen with picks writing revisions. No money yet —
+   playable as a pure prediction game in a week-ish of evenings.
+2. **Money:** settlement function (pools, payouts, ledger, balances), refund/
+   void/undo paths, unit tests on the parimutuel math (the worked examples in
+   §4.3 become test cases), emulator-suite tests on the cutoff rule.
+3. **Leaderboards + polish:** leaderboard doc + screens, result animations,
+   FCM game-start pings.
+4. **Live dry run:** operate a real televised game with a handful of friends;
+   measure operator reaction times and revision timestamps against the lock
+   window — this is where 10 s vs 15 s stops being theory (§2.3) and the
+   bucket-tuning dataset starts accumulating.
