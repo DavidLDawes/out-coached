@@ -29,6 +29,7 @@ fun JoinGameScreen(onJoined: (gameId: String) -> Unit) {
     var gameId by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var isLinkedToGoogle by remember { mutableStateOf(AppContainer.authRepository.isLinkedToGoogle) }
     var linkedEmail by remember { mutableStateOf(AppContainer.authRepository.currentUserEmail) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -56,8 +57,8 @@ fun JoinGameScreen(onJoined: (gameId: String) -> Unit) {
             }) { Text("Join") }
             error?.let { Text("Error: $it") }
 
-            if (linkedEmail != null) {
-                Text("Signed in as $linkedEmail")
+            if (isLinkedToGoogle) {
+                Text(if (linkedEmail.isNullOrBlank()) "Signed in with Google" else "Signed in as $linkedEmail")
             } else {
                 OutlinedButton(onClick = {
                     scope.launch {
@@ -68,6 +69,7 @@ fun JoinGameScreen(onJoined: (gameId: String) -> Unit) {
                                 webClientId = context.getString(R.string.default_web_client_id),
                             )
                         }.onSuccess {
+                            isLinkedToGoogle = AppContainer.authRepository.isLinkedToGoogle
                             linkedEmail = AppContainer.authRepository.currentUserEmail
                         }.onFailure {
                             error = it.message
