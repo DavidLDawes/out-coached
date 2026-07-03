@@ -2,9 +2,9 @@ package com.outcoached.app.ui
 
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.SportsFootball
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -82,20 +82,20 @@ private fun GameBottomBar(navController: NavHostController, isOperator: Boolean)
         NavigationBarItem(
             selected = current == "play",
             onClick = { navController.navigate("play") },
-            icon = { Icon(Icons.Filled.Home, contentDescription = null) },
+            icon = { Icon(Icons.Filled.SportsFootball, contentDescription = null) },
             label = { Text("Play") },
         )
         NavigationBarItem(
             selected = current == "leaderboard",
             onClick = { navController.navigate("leaderboard") },
-            icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
+            icon = { Icon(Icons.Filled.EmojiEvents, contentDescription = null) },
             label = { Text("Leaderboard") },
         )
         if (isOperator) {
             NavigationBarItem(
                 selected = current == "operator",
                 onClick = { navController.navigate("operator") },
-                icon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                icon = { Icon(Icons.Filled.RecordVoiceOver, contentDescription = null) },
                 label = { Text("Operator") },
             )
         }
