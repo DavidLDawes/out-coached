@@ -1,0 +1,103 @@
+package com.outcoached.app.ui
+
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.outcoached.app.AppContainer
+import com.outcoached.app.ui.leaderboard.LeaderboardScreen
+import com.outcoached.app.ui.leaderboard.LeaderboardViewModel
+import com.outcoached.app.ui.operator.OperatorScreen
+import com.outcoached.app.ui.operator.OperatorViewModel
+import com.outcoached.app.ui.player.PlayerScreen
+import com.outcoached.app.ui.player.PlayerViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
+
+/**
+ * Hosts the three in-game tabs. The Operator tab is role-gated by
+ * `operatorUids` membership per DESIGN.md §1/§7.2 — it's a UI convenience
+ * only; firestore.rules is what actually enforces it, so hiding the tab
+ * here is not itself a security boundary.
+ */
+@Composable
+fun GameHomeScreen(gameId: String) {
+    val navController = rememberNavController()
+    val game by AppContainer.gameRepository.observeGame(gameId).collectAsState(initial = null)
+    val uid = AppContainer.authRepository.currentUid
+    val isOperator = uid != null && game?.operatorUids?.contains(uid) == true
+
+    Scaffold(
+        bottomBar = { GameBottomBar(navController, isOperator) },
+    ) { padding ->
+        NavHost(
+            navController = navController,
+            startDestination = "play",
+            modifier = Modifier.padding(padding),
+        ) {
+            composable("play") {
+                val vm: PlayerViewModel = viewModel(
+                    factory = PlayerViewModel.Factory(gameId, AppContainer.gameRepository, AppContainer.authRepository),
+                )
+                PlayerScreen(vm)
+            }
+            composable("leaderboard") {
+                val vm: LeaderboardViewModel = viewModel(
+                    factory = LeaderboardViewModel.Factory(gameId, AppContainer.gameRepository),
+                )
+                LeaderboardScreen(vm)
+            }
+            if (isOperator) {
+                composable("operator") {
+                    val vm: OperatorViewModel = viewModel(
+                        factory = OperatorViewModel.Factory(gameId, AppContainer.gameRepository),
+                    )
+                    OperatorScreen(vm)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GameBottomBar(navController: NavHostController, isOperator: Boolean) {
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val current = backStackEntry?.destination?.route
+
+    NavigationBar {
+        NavigationBarItem(
+            selected = current == "play",
+            onClick = { navController.navigate("play") },
+            icon = { Icon(Icons.Filled.Home, contentDescription = null) },
+            label = { Text("Play") },
+        )
+        NavigationBarItem(
+            selected = current == "leaderboard",
+            onClick = { navController.navigate("leaderboard") },
+            icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
+            label = { Text("Leaderboard") },
+        )
+        if (isOperator) {
+            NavigationBarItem(
+                selected = current == "operator",
+                onClick = { navController.navigate("operator") },
+                icon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                label = { Text("Operator") },
+            )
+        }
+    }
+}

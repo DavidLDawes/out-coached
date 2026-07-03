@@ -1,0 +1,55 @@
+package com.outcoached.app.ui.join
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.outcoached.app.AppContainer
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+/** DESIGN.md §7.1 — "Join game" by code; joining seeds a player doc at the game's grubstake. */
+@Composable
+fun JoinGameScreen(onJoined: (gameId: String) -> Unit) {
+    var gameId by remember { mutableStateOf("") }
+    var displayName by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    Scaffold { padding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Join a game")
+            OutlinedTextField(value = gameId, onValueChange = { gameId = it }, label = { Text("Game code") })
+            OutlinedTextField(value = displayName, onValueChange = { displayName = it }, label = { Text("Your name") })
+            Button(onClick = {
+                scope.launch {
+                    runCatching {
+                        val uid = AppContainer.authRepository.ensureSignedIn()
+                        val grubstake = AppContainer.gameRepository.observeGame(gameId).first()?.config?.grubstake ?: 1000
+                        AppContainer.gameRepository.joinGame(gameId, uid, displayName, grubstake)
+                    }.onSuccess {
+                        onJoined(gameId)
+                    }.onFailure {
+                        error = it.message
+                    }
+                }
+            }) { Text("Join") }
+            error?.let { Text("Error: $it") }
+        }
+    }
+}

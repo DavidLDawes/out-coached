@@ -1,0 +1,16 @@
+package com.outcoached.app
+
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
+import com.outcoached.app.data.repository.AuthRepository
+import com.outcoached.app.data.repository.GameRepository
+
+/**
+ * Deliberately not a DI framework — this is a two-repository app. Swap for
+ * Hilt if/when the object graph actually grows past "a couple of
+ * singletons."
+ */
+object AppContainer {
+    val gameRepository: GameRepository by lazy { GameRepository(FirebaseFirestore.getInstance()) }
+    val authRepository: AuthRepository by lazy { AuthRepository(FirebaseAuth.getInstance()) }
+}

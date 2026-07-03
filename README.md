@@ -52,13 +52,22 @@ play detection) that isn't needed to make the game work.
 
 ## Status
 
-Design phase — no app code yet. [DESIGN.md](DESIGN.md) is the spec;
+**Phase 1 (skeleton) in progress.** [DESIGN.md](DESIGN.md) is the spec;
 [CLAUDE.md](CLAUDE.md) has the condensed rules an implementation must not
 violate (server-authoritative timestamps, append-only wagers, retroactive
-locking, money math only in the backend). Planned stack: Kotlin + Jetpack
-Compose on Android, Firebase (Firestore + Cloud Functions + Auth) on the
-backend — see DESIGN.md §5 for why Firebase, and the three conditions attached
-to that choice.
+locking, money math only in the backend). Kotlin + Jetpack Compose app in
+`app/`; the Firebase backend (Firestore rules + Cloud Functions) lives in a
+separate sibling repo, **out-coached-backend** — split because it's a
+different toolchain (TypeScript/Node vs. Kotlin/Gradle) with its own deploy
+path. See DESIGN.md §5 for why Firebase.
+
+What exists: data models, Firestore repository wiring, player pick screen,
+operator SNAP/result-entry/void/period-marker screen, leaderboard screen,
+join-game flow. No money moving yet — that's phase 2 (settlement Cloud
+Function, parimutuel payouts, ledger), which lives in the backend repo.
+The app won't run against a real game until `app/google-services.json` is
+replaced with one downloaded from an actual Firebase project (gitignored;
+see out-coached-backend's README for emulator-based local dev instead).
 
 Build order: playable prediction skeleton (no money moving) → settlement and
 payouts → leaderboards and polish → a live dry run against a real broadcast.
