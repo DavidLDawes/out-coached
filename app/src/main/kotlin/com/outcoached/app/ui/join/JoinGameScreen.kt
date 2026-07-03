@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -15,8 +16,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.outcoached.app.AppContainer
+import com.outcoached.app.R
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -26,7 +29,9 @@ fun JoinGameScreen(onJoined: (gameId: String) -> Unit) {
     var gameId by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var linkedEmail by remember { mutableStateOf(AppContainer.authRepository.currentUserEmail) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     Scaffold { padding ->
         Column(
@@ -50,6 +55,26 @@ fun JoinGameScreen(onJoined: (gameId: String) -> Unit) {
                 }
             }) { Text("Join") }
             error?.let { Text("Error: $it") }
+
+            if (linkedEmail != null) {
+                Text("Signed in as $linkedEmail")
+            } else {
+                OutlinedButton(onClick = {
+                    scope.launch {
+                        runCatching {
+                            AppContainer.authRepository.ensureSignedIn()
+                            AppContainer.authRepository.linkGoogleAccount(
+                                context = context,
+                                webClientId = context.getString(R.string.default_web_client_id),
+                            )
+                        }.onSuccess {
+                            linkedEmail = AppContainer.authRepository.currentUserEmail
+                        }.onFailure {
+                            error = it.message
+                        }
+                    }
+                }) { Text("Sign in with Google to keep your identity across devices") }
+            }
         }
     }
 }

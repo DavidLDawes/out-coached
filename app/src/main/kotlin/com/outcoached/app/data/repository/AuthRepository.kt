@@ -1,21 +1,72 @@
 package com.outcoached.app.data.repository
 
+import android.content.Context
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.GoogleAuthProvider
 import kotlinx.coroutines.tasks.await
 
 /**
- * Anonymous auth only for now (DESIGN.md §5.1) — upgrading to Google
- * sign-in for persistent identity is a later, optional step.
+ * Anonymous auth by default (DESIGN.md §5.1); Google sign-in is offered as
+ * an *upgrade* on top of the same account via `linkWithCredential`, never a
+ * separate sign-in path — that's what keeps a player's uid (and therefore
+ * balance/stats) stable across the upgrade instead of starting them over.
  */
 class AuthRepository(private val auth: FirebaseAuth) {
 
     val currentUid: String?
         get() = auth.currentUid()
 
+    val currentUserEmail: String?
+        get() = auth.currentUser?.email
+
+    val isLinkedToGoogle: Boolean
+        get() = auth.currentUser?.providerData.orEmpty().any { it.providerId == GoogleAuthProvider.PROVIDER_ID }
+
     suspend fun ensureSignedIn(): String {
         auth.currentUid()?.let { return it }
         val result = auth.signInAnonymously().await()
         return requireNotNull(result.user?.uid) { "Anonymous sign-in returned no uid" }
+    }
+
+    /**
+     * Launches the Credential Manager account picker, then links the
+     * resulting Google identity onto the current (anonymous) Firebase user.
+     * `webClientId` is the auto-generated `default_web_client_id` string
+     * resource — populated by the google-services plugin once Google
+     * sign-in is enabled in the Firebase console (see the oauth_client
+     * entry in google-services.json).
+     */
+    suspend fun linkGoogleAccount(context: Context, webClientId: String) {
+        val option = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(false)
+            .setServerClientId(webClientId)
+            .build()
+
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(option)
+            .build()
+
+        val response = CredentialManager.create(context).getCredential(context, request)
+        val credential = response.credential
+
+        require(credential is CustomCredential && credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+            "Unexpected credential type from Credential Manager: ${credential.type}"
+        }
+
+        val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
+        val firebaseCredential = GoogleAuthProvider.getCredential(idToken, null)
+
+        val currentUser = auth.currentUser
+        if (currentUser != null) {
+            currentUser.linkWithCredential(firebaseCredential).await()
+        } else {
+            auth.signInWithCredential(firebaseCredential).await()
+        }
     }
 
     private fun FirebaseAuth.currentUid() = currentUser?.uid
