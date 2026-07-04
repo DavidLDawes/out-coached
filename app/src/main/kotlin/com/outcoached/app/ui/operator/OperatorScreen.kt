@@ -32,6 +32,7 @@ fun OperatorScreen(viewModel: OperatorViewModel) {
     val state by viewModel.uiState.collectAsState()
     var showVoidConfirm by remember { mutableStateOf(false) }
     var showPeriodConfirm by remember { mutableStateOf<String?>(null) }
+    var showUndoConfirm by remember { mutableStateOf(false) }
 
     Scaffold { padding ->
         Column(
@@ -62,7 +63,12 @@ fun OperatorScreen(viewModel: OperatorViewModel) {
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { showVoidConfirm = true }) { Text("VOID play") }
+                OutlinedButton(
+                    onClick = { showUndoConfirm = true },
+                    enabled = state.undoablePlayId != null,
+                ) { Text("UNDO last") }
             }
+            state.undoError?.let { Text("Undo failed: $it") }
 
             Text("Period markers")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -85,6 +91,21 @@ fun OperatorScreen(viewModel: OperatorViewModel) {
                 }) { Text("Void") }
             },
             dismissButton = { TextButton(onClick = { showVoidConfirm = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (showUndoConfirm) {
+        AlertDialog(
+            onDismissRequest = { showUndoConfirm = false },
+            title = { Text("Undo the last settled play?") },
+            text = { Text("Reverses its payouts and stats, and returns it to LOCKED for you to re-enter the result.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.undoLastSettlement()
+                    showUndoConfirm = false
+                }) { Text("Undo") }
+            },
+            dismissButton = { TextButton(onClick = { showUndoConfirm = false }) { Text("Cancel") } },
         )
     }
 

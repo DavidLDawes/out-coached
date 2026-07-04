@@ -2,6 +2,7 @@ package com.outcoached.app
 
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.functions.FirebaseFunctions
 import com.outcoached.app.data.repository.AuthRepository
 import com.outcoached.app.data.repository.GameRepository
 
@@ -11,6 +12,8 @@ import com.outcoached.app.data.repository.GameRepository
  * singletons."
  */
 object AppContainer {
-    val gameRepository: GameRepository by lazy { GameRepository(FirebaseFirestore.getInstance()) }
+    val gameRepository: GameRepository by lazy {
+        GameRepository(FirebaseFirestore.getInstance(), FirebaseFunctions.getInstance())
+    }
     val authRepository: AuthRepository by lazy { AuthRepository(FirebaseAuth.getInstance()) }
 }

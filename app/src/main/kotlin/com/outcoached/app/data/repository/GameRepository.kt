@@ -2,6 +2,7 @@ package com.outcoached.app.data.repository
 
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.functions.FirebaseFunctions
 import com.outcoached.app.data.model.Game
 import com.outcoached.app.data.model.Leaderboard
 import com.outcoached.app.data.model.Play
@@ -22,7 +23,7 @@ import kotlinx.coroutines.tasks.await
  * joining a game, and (phase 1 only, until the settlement function exists)
  * the operator's play-state transitions.
  */
-class GameRepository(private val db: FirebaseFirestore) {
+class GameRepository(private val db: FirebaseFirestore, private val functions: FirebaseFunctions) {
 
     private fun gameDoc(gameId: String) = db.collection("games").document(gameId)
     private fun playDoc(gameId: String, playId: String) =
@@ -120,24 +121,10 @@ class GameRepository(private val db: FirebaseFirestore) {
     }
 
     // ---- Operator actions -------------------------------------------------
-    // Phase 1 only: once the settlement Cloud Function ships (DESIGN.md §9
-    // step 2), it takes over creating the next play and the
-    // settling/settled transition. These calls stay valid for SNAP/VOID/
-    // result-entry either way — see firestore.rules in out-coached-backend.
-
-    suspend fun openPlay(gameId: String, playId: String) {
-        val play = hashMapOf(
-            "state" to PlayState.OPEN,
-            "openedAt" to FieldValue.serverTimestamp(),
-        )
-        playDoc(gameId, playId).set(play).await()
-    }
-
-    /** Opens the next play and points the game at it. Phase 2 moves this into the settlement function. */
-    suspend fun advanceToNextPlay(gameId: String, nextPlayId: String) {
-        openPlay(gameId, nextPlayId)
-        gameDoc(gameId).update("currentPlayId", nextPlayId).await()
-    }
+    // Opening the next play and the settling/settled transition are owned by
+    // the settlePlay/advanceAfterVoid Cloud Functions as of phase 2 — the
+    // client no longer creates play documents (firestore.rules denies it).
+    // SNAP/VOID/result-entry below remain direct client writes.
 
     suspend fun setPeriod(gameId: String, period: String) {
         gameDoc(gameId).update("period", period).await()
@@ -167,5 +154,16 @@ class GameRepository(private val db: FirebaseFirestore) {
 
     suspend fun voidPlay(gameId: String, playId: String) {
         playDoc(gameId, playId).update("state", PlayState.VOIDED).await()
+    }
+
+    /**
+     * Reverses the most recent settled play (DESIGN.md §3/§7.2). Server-side
+     * (undoLastSettlement Cloud Function) enforces operator-only and
+     * latest-play-only; this is a thin wrapper, not where those checks live.
+     */
+    suspend fun undoLastSettlement(gameId: String, playId: String) {
+        functions.getHttpsCallable("undoLastSettlement")
+            .call(mapOf("gameId" to gameId, "playId" to playId))
+            .await()
     }
 }

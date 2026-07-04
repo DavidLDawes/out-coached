@@ -9,6 +9,7 @@ import com.outcoached.app.data.model.PlayResult
 import com.outcoached.app.data.model.PlayState
 import com.outcoached.app.data.repository.GameRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -21,10 +22,26 @@ import kotlinx.coroutines.launch
 data class OperatorUiState(
     val game: Game? = null,
     val play: Play? = null,
-    val lastSnapAtMillis: Long = 0,
+    val undoError: String? = null,
 ) {
     val canSnap: Boolean get() = play?.state == PlayState.OPEN
     val awaitingResult: Boolean get() = play?.state == PlayState.LOCKED && play.result == null
+
+    /**
+     * DESIGN.md §3: only the most recently settled play is undoable from the
+     * UI. Since settlement auto-advances currentPlayId to the next (open)
+     * play, "the last settled play" is the current play's predecessor — the
+     * settlePlay function itself re-validates this server-side too.
+     */
+    val undoablePlayId: String?
+        get() = game?.currentPlayId?.let { previousPlayId(it) }
+}
+
+private fun previousPlayId(playId: String): String? {
+    val width = playId.length
+    val prev = playId.toIntOrNull()?.minus(1) ?: return null
+    if (prev < 1) return null
+    return prev.toString().padStart(width, '0')
 }
 
 /**
@@ -46,9 +63,11 @@ class OperatorViewModel(
         .flatMapLatest { playId ->
             if (playId.isNullOrEmpty()) flowOf(null) else gameRepository.observePlay(gameId, playId)
         }
+    private val undoError = MutableStateFlow<String?>(null)
 
-    val uiState = combine(gameFlow, playFlow) { game, play -> OperatorUiState(game, play) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OperatorUiState())
+    val uiState = combine(gameFlow, playFlow, undoError) { game, play, error ->
+        OperatorUiState(game, play, error)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OperatorUiState())
 
     private var lastSnapAtMillis = 0L
 
@@ -72,9 +91,13 @@ class OperatorViewModel(
         viewModelScope.launch { runCatching { gameRepository.voidPlay(gameId, playId) } }
     }
 
-    /** Phase 1 stand-in for the settlement function opening the next play automatically. */
-    fun advanceToNextPlay(nextPlayId: String) {
-        viewModelScope.launch { runCatching { gameRepository.advanceToNextPlay(gameId, nextPlayId) } }
+    fun undoLastSettlement() {
+        val playId = uiState.value.undoablePlayId ?: return
+        viewModelScope.launch {
+            undoError.value = null
+            runCatching { gameRepository.undoLastSettlement(gameId, playId) }
+                .onFailure { undoError.value = it.message }
+        }
     }
 
     fun setPeriod(period: String) {
