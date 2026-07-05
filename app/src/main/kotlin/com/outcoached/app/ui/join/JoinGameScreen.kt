@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.outcoached.app.AppContainer
 import com.outcoached.app.R
+import com.outcoached.app.ads.AdBanner
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -50,7 +51,7 @@ fun JoinGameScreen(onJoined: (gameId: String) -> Unit) {
         ActivityResultContracts.RequestPermission(),
     ) {}
 
-    Scaffold { padding ->
+    Scaffold(bottomBar = { AdBanner() }) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

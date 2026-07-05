@@ -32,5 +32,12 @@
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="@string/game_notifications_channel_id" />
+
+        <!-- TODO: replace with the real AdMob app ID once the AdMob account
+             exists. This is Google's public sample app ID; MobileAds
+             crashes at initialization if this meta-data entry is absent. -->
+        <meta-data
+            android:name="com.google.android.gms.ads.APPLICATION_ID"
+            android:value="ca-app-pub-3940256099942544~3347511713" />
     </application>
 </manifest>
