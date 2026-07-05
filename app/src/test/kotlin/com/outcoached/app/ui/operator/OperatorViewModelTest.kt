@@ -137,7 +137,7 @@ class OperatorViewModelTest {
     }
 
     @Test
-    fun `undoLastSettlement surfaces a repository failure as undoError`() = runTest(dispatcher) {
+    fun `undoLastSettlement surfaces a repository failure as an error`() = runTest(dispatcher) {
         coEvery { gameRepository.undoLastSettlement(gameId, "0004") } throws RuntimeException("already undone")
         val viewModel = buildViewModel(currentPlayId = "0005")
         dispatcher.scheduler.advanceUntilIdle()
@@ -145,7 +145,20 @@ class OperatorViewModelTest {
         viewModel.uiState.test {
             skipItems(1)
             viewModel.undoLastSettlement()
-            assertEquals("already undone", awaitItem().undoError)
+            assertEquals("already undone", awaitItem().error)
+        }
+    }
+
+    @Test
+    fun `snap surfaces a repository failure as an error`() = runTest(dispatcher) {
+        coEvery { gameRepository.snap(gameId, "0002") } throws RuntimeException("offline")
+        val viewModel = buildViewModel()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.uiState.test {
+            skipItems(1)
+            viewModel.snap()
+            assertEquals("offline", awaitItem().error)
         }
     }
 

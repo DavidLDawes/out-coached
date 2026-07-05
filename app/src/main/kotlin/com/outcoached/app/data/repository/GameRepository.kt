@@ -3,8 +3,10 @@ package com.outcoached.app.data.repository
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.functions.FirebaseFunctions
+import com.google.firebase.messaging.FirebaseMessaging
 import com.outcoached.app.data.model.Game
 import com.outcoached.app.data.model.Leaderboard
+import com.outcoached.app.data.model.LedgerEntry
 import com.outcoached.app.data.model.Play
 import com.outcoached.app.data.model.PlayResult
 import com.outcoached.app.data.model.PlayState
@@ -23,7 +25,11 @@ import kotlinx.coroutines.tasks.await
  * joining a game, and (phase 1 only, until the settlement function exists)
  * the operator's play-state transitions.
  */
-class GameRepository(private val db: FirebaseFirestore, private val functions: FirebaseFunctions) {
+class GameRepository(
+    private val db: FirebaseFirestore,
+    private val functions: FirebaseFunctions,
+    private val messaging: FirebaseMessaging,
+) {
 
     private fun gameDoc(gameId: String) = db.collection("games").document(gameId)
     private fun playDoc(gameId: String, playId: String) =
@@ -93,10 +99,28 @@ class GameRepository(private val db: FirebaseFirestore, private val functions: F
             awaitClose { registration.remove() }
         }
 
-    /** Joining a game creates the player's own doc, seeded at the game's grubstake (rules-enforced). */
+    /** My ledger entry for a specific play, if settlement has reached it yet — for the result banner (DESIGN.md §7.1). */
+    fun observeLedgerEntry(gameId: String, playId: String, uid: String): Flow<LedgerEntry?> = callbackFlow {
+        val registration = gameDoc(gameId).collection("ledger").document("${playId}_$uid")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+                trySend(snapshot?.toObject(LedgerEntry::class.java))
+            }
+        awaitClose { registration.remove() }
+    }
+
+    /**
+     * Joining a game creates the player's own doc, seeded at the game's
+     * grubstake (rules-enforced), and subscribes to the game's FCM topic so
+     * the "game is live" ping (DESIGN.md §5.1/§9 step 3) reaches this device.
+     */
     suspend fun joinGame(gameId: String, uid: String, displayName: String, grubstake: Long) {
         val player = Player(displayName = displayName, balance = grubstake, stats = PlayerStats())
         playerDoc(gameId, uid).set(player).await()
+        messaging.subscribeToTopic("game_$gameId").await()
     }
 
     /** Writes a new wager revision. This is a pick or a pick change — never an update. */

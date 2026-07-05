@@ -1,5 +1,11 @@
 package com.outcoached.app.ui.join
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.util.Log
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,10 +24,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.outcoached.app.AppContainer
 import com.outcoached.app.R
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+private const val TAG = "JoinGameScreen"
 
 /** DESIGN.md §7.1 — "Join game" by code; joining seeds a player doc at the game's grubstake. */
 @Composable
@@ -34,6 +43,13 @@ fun JoinGameScreen(onJoined: (gameId: String) -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
+    // DESIGN.md §9 step 3: FCM game-start pings need this on API 33+; a
+    // denial just means no notification, not a broken join, so this is
+    // fire-and-forget rather than gating the Join button on it.
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {}
+
     Scaffold { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
@@ -43,14 +59,22 @@ fun JoinGameScreen(onJoined: (gameId: String) -> Unit) {
             OutlinedTextField(value = gameId, onValueChange = { gameId = it }, label = { Text("Game code") })
             OutlinedTextField(value = displayName, onValueChange = { displayName = it }, label = { Text("Your name") })
             Button(onClick = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
                 scope.launch {
                     runCatching {
                         val uid = AppContainer.authRepository.ensureSignedIn()
                         val grubstake = AppContainer.gameRepository.observeGame(gameId).first()?.config?.grubstake ?: 1000
                         AppContainer.gameRepository.joinGame(gameId, uid, displayName, grubstake)
                     }.onSuccess {
+                        Log.d(TAG, "Joined game $gameId")
                         onJoined(gameId)
                     }.onFailure {
+                        Log.e(TAG, "Join failed for game $gameId", it)
                         error = it.message
                     }
                 }
@@ -69,9 +93,11 @@ fun JoinGameScreen(onJoined: (gameId: String) -> Unit) {
                                 webClientId = context.getString(R.string.default_web_client_id),
                             )
                         }.onSuccess {
+                            Log.d(TAG, "Google account linked")
                             isLinkedToGoogle = AppContainer.authRepository.isLinkedToGoogle
                             linkedEmail = AppContainer.authRepository.currentUserEmail
                         }.onFailure {
+                            Log.e(TAG, "Google account link failed", it)
                             error = it.message
                         }
                     }
