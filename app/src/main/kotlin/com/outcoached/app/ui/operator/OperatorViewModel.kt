@@ -1,5 +1,6 @@
 package com.outcoached.app.ui.operator
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -19,10 +20,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+private const val TAG = "OperatorViewModel"
+
 data class OperatorUiState(
     val game: Game? = null,
     val play: Play? = null,
-    val undoError: String? = null,
+    val error: String? = null,
 ) {
     val canSnap: Boolean get() = play?.state == PlayState.OPEN
     val awaitingResult: Boolean get() = play?.state == PlayState.LOCKED && play.result == null
@@ -63,45 +66,52 @@ class OperatorViewModel(
         .flatMapLatest { playId ->
             if (playId.isNullOrEmpty()) flowOf(null) else gameRepository.observePlay(gameId, playId)
         }
-    private val undoError = MutableStateFlow<String?>(null)
+    private val error = MutableStateFlow<String?>(null)
 
-    val uiState = combine(gameFlow, playFlow, undoError) { game, play, error ->
-        OperatorUiState(game, play, error)
+    val uiState = combine(gameFlow, playFlow, error) { game, play, err ->
+        OperatorUiState(game, play, err)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OperatorUiState())
 
     private var lastSnapAtMillis = 0L
+
+    /** Every operator action funnels through here so nothing fails silently — this is the live game clock. */
+    private fun launchOperatorAction(actionName: String, block: suspend () -> Unit) {
+        viewModelScope.launch {
+            error.value = null
+            runCatching { block() }
+                .onSuccess { Log.d(TAG, "$actionName succeeded") }
+                .onFailure {
+                    Log.e(TAG, "$actionName failed", it)
+                    error.value = it.message
+                }
+        }
+    }
 
     fun snap() {
         val now = System.currentTimeMillis()
         if (now - lastSnapAtMillis < 2_000) return // debounce double-taps
         lastSnapAtMillis = now
         val playId = uiState.value.game?.currentPlayId ?: return
-        viewModelScope.launch { runCatching { gameRepository.snap(gameId, playId) } }
+        launchOperatorAction("snap") { gameRepository.snap(gameId, playId) }
     }
 
     fun enterResult(type: String, bucket: String) {
         val playId = uiState.value.game?.currentPlayId ?: return
-        viewModelScope.launch {
-            runCatching { gameRepository.enterResult(gameId, playId, PlayResult(type, bucket)) }
-        }
+        launchOperatorAction("enterResult") { gameRepository.enterResult(gameId, playId, PlayResult(type, bucket)) }
     }
 
     fun voidPlay() {
         val playId = uiState.value.game?.currentPlayId ?: return
-        viewModelScope.launch { runCatching { gameRepository.voidPlay(gameId, playId) } }
+        launchOperatorAction("voidPlay") { gameRepository.voidPlay(gameId, playId) }
     }
 
     fun undoLastSettlement() {
         val playId = uiState.value.undoablePlayId ?: return
-        viewModelScope.launch {
-            undoError.value = null
-            runCatching { gameRepository.undoLastSettlement(gameId, playId) }
-                .onFailure { undoError.value = it.message }
-        }
+        launchOperatorAction("undoLastSettlement") { gameRepository.undoLastSettlement(gameId, playId) }
     }
 
     fun setPeriod(period: String) {
-        viewModelScope.launch { runCatching { gameRepository.setPeriod(gameId, period) } }
+        launchOperatorAction("setPeriod($period)") { gameRepository.setPeriod(gameId, period) }
     }
 
     class Factory(

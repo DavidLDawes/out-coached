@@ -3,6 +3,7 @@ package com.outcoached.app
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.functions.FirebaseFunctions
+import com.google.firebase.messaging.FirebaseMessaging
 import com.outcoached.app.data.repository.AuthRepository
 import com.outcoached.app.data.repository.GameRepository
 
@@ -13,7 +14,7 @@ import com.outcoached.app.data.repository.GameRepository
  */
 object AppContainer {
     val gameRepository: GameRepository by lazy {
-        GameRepository(FirebaseFirestore.getInstance(), FirebaseFunctions.getInstance())
+        GameRepository(FirebaseFirestore.getInstance(), FirebaseFunctions.getInstance(), FirebaseMessaging.getInstance())
     }
     val authRepository: AuthRepository by lazy { AuthRepository(FirebaseAuth.getInstance()) }
 }

@@ -60,6 +60,14 @@ android {
         compose = true
     }
 
+    // Plain JVM unit tests (no Robolectric) hit unmocked android.jar stubs
+    // like android.util.Log — without this, Log.e()/Log.d() throw instead of
+    // no-op'ing, silently swallowing whatever ran after them (e.g. an
+    // onFailure block that logs before setting error state).
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+
     // TODO: srcDirs() is deprecated in favor of the new `directories` set API
     // (incompatible with Gradle 10), but the replacement's exact shape isn't
     // settled in AGP 9.2's DSL yet — revisit when Gradle 10 support lands.
@@ -86,6 +94,7 @@ dependencies {
     implementation(libs.firebase.firestore)
     implementation(libs.firebase.auth)
     implementation(libs.firebase.functions)
+    implementation(libs.firebase.messaging)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.play.services)
 

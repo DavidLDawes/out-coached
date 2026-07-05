@@ -68,7 +68,7 @@ fun OperatorScreen(viewModel: OperatorViewModel) {
                     enabled = state.undoablePlayId != null,
                 ) { Text("UNDO last") }
             }
-            state.undoError?.let { Text("Undo failed: $it") }
+            state.error?.let { Text("Error: $it") }
 
             Text("Period markers")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

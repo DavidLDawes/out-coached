@@ -1,15 +1,18 @@
 package com.outcoached.app.ui.player
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.outcoached.app.data.model.Game
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import com.outcoached.app.data.model.Play
+import com.outcoached.app.data.model.PlayState
 import com.outcoached.app.data.model.PlayType
 import com.outcoached.app.data.model.Player
 import com.outcoached.app.data.repository.AuthRepository
 import com.outcoached.app.data.repository.GameRepository
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -18,8 +21,22 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+private const val TAG = "PlayerViewModel"
+
+/** DESIGN.md §7.1 — shown when the play a player was just watching settles. */
+data class ResultBanner(
+    val playId: String,
+    val resultType: String,
+    val resultBucket: String,
+    val typeCorrect: Boolean,
+    val resultCorrect: Boolean,
+    val delta: Long,
+    val newBalance: Long,
+)
 
 data class PlayerUiState(
     val game: Game? = null,
@@ -30,6 +47,7 @@ data class PlayerUiState(
     val stake: Long = 0,
     val isSubmitting: Boolean = false,
     val error: String? = null,
+    val resultBanner: ResultBanner? = null,
 ) {
     val availableBuckets: List<String>
         get() = if (selectedType == PlayType.RUN) game?.config?.buckets?.run.orEmpty()
@@ -50,12 +68,13 @@ class PlayerViewModel(
     private val stake = MutableStateFlow(0L)
     private val error = MutableStateFlow<String?>(null)
     private val isSubmitting = MutableStateFlow(false)
+    private val dismissedBannerPlayId = MutableStateFlow<String?>(null)
 
     private val gameFlow = gameRepository.observeGame(gameId)
 
-    private val playFlow = gameFlow
-        .map { it?.currentPlayId }
-        .distinctUntilChanged()
+    private val currentPlayIdFlow = gameFlow.map { it?.currentPlayId }.distinctUntilChanged()
+
+    private val playFlow = currentPlayIdFlow
         .flatMapLatest { playId ->
             if (playId.isNullOrEmpty()) flowOf(null) else gameRepository.observePlay(gameId, playId)
         }
@@ -64,12 +83,52 @@ class PlayerViewModel(
         gameRepository.observePlayer(gameId, uid)
     } ?: flowOf(null)
 
+    /** The play the client was watching immediately before currentPlayId last advanced. */
+    private val previousPlayIdFlow = currentPlayIdFlow
+        .scan(null as String? to null as String?) { (_, prevCurrent), newCurrent -> prevCurrent to newCurrent }
+        .map { it.first }
+        .distinctUntilChanged()
+
+    private val bannerFlow: Flow<ResultBanner?> = authRepository.currentUid?.let { uid ->
+        previousPlayIdFlow.flatMapLatest { prevPlayId ->
+            if (prevPlayId == null) {
+                flowOf(null)
+            } else {
+                combine(
+                    gameRepository.observePlay(gameId, prevPlayId),
+                    gameRepository.observeOwnWagerRevisions(gameId, prevPlayId, uid),
+                    gameRepository.observeLedgerEntry(gameId, prevPlayId, uid),
+                ) { play, revisions, ledger ->
+                    val result = play?.result
+                    val wager = revisions.firstOrNull() // newest-first, per observeOwnWagerRevisions
+                    if (play?.state == PlayState.SETTLED && result != null && wager != null && ledger != null) {
+                        ResultBanner(
+                            playId = prevPlayId,
+                            resultType = result.type,
+                            resultBucket = result.bucket,
+                            typeCorrect = wager.typePick == result.type,
+                            resultCorrect = wager.typePick == result.type && wager.bucketPick == result.bucket,
+                            delta = ledger.delta,
+                            newBalance = ledger.balanceAfter,
+                        )
+                    } else {
+                        null
+                    }
+                }
+            }
+        }
+    } ?: flowOf(null)
+
     private val coreFlow = combine(gameFlow, playFlow, playerFlow) { game, play, player -> Triple(game, play, player) }
     private val inputsFlow = combine(selection, stake, isSubmitting, error) { sel, st, submitting, err ->
         PickInputs(sel.first, sel.second, st, submitting, err)
     }
+    private val bannerAndDismissFlow = combine(bannerFlow, dismissedBannerPlayId) { banner, dismissedId ->
+        banner?.takeIf { it.playId != dismissedId }
+    }
 
-    val uiState: StateFlow<PlayerUiState> = combine(coreFlow, inputsFlow) { (game, play, player), inputs ->
+    val uiState: StateFlow<PlayerUiState> = combine(coreFlow, inputsFlow, bannerAndDismissFlow) { core, inputs, banner ->
+        val (game, play, player) = core
         PlayerUiState(
             game = game,
             play = play,
@@ -79,6 +138,7 @@ class PlayerViewModel(
             stake = inputs.stake,
             isSubmitting = inputs.isSubmitting,
             error = inputs.error,
+            resultBanner = banner,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PlayerUiState())
 
@@ -92,7 +152,8 @@ class PlayerViewModel(
 
     init {
         viewModelScope.launch {
-            authRepository.ensureSignedIn()
+            runCatching { authRepository.ensureSignedIn() }
+                .onFailure { Log.e(TAG, "ensureSignedIn failed", it) }
         }
     }
 
@@ -108,12 +169,16 @@ class PlayerViewModel(
         stake.value = amount.coerceAtLeast(0)
     }
 
+    fun dismissResultBanner() {
+        uiState.value.resultBanner?.let { dismissedBannerPlayId.value = it.playId }
+    }
+
     fun submitPick() {
         val state = uiState.value
         val bucket = state.selectedBucket ?: return
         val playId = state.game?.currentPlayId ?: return
         val uid = authRepository.currentUid ?: return
-        if (state.play?.state != com.outcoached.app.data.model.PlayState.OPEN) return
+        if (state.play?.state != PlayState.OPEN) return
 
         viewModelScope.launch {
             isSubmitting.value = true
@@ -128,7 +193,10 @@ class PlayerViewModel(
                     typeStake = state.stake,
                     resultStake = state.stake,
                 )
-            }.onFailure { error.value = it.message }
+            }.onFailure {
+                Log.e(TAG, "submitPick failed", it)
+                error.value = it.message
+            }
             isSubmitting.value = false
         }
     }

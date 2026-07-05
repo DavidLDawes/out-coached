@@ -1,6 +1,7 @@
 package com.outcoached.app.data.repository
 
 import android.content.Context
+import android.util.Log
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
@@ -9,6 +10,8 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import kotlinx.coroutines.tasks.await
+
+private const val TAG = "AuthRepository"
 
 /**
  * Anonymous auth by default (DESIGN.md §5.1); Google sign-in is offered as
@@ -29,8 +32,11 @@ class AuthRepository(private val auth: FirebaseAuth) {
 
     suspend fun ensureSignedIn(): String {
         auth.currentUid()?.let { return it }
+        Log.d(TAG, "No current user — signing in anonymously")
         val result = auth.signInAnonymously().await()
-        return requireNotNull(result.user?.uid) { "Anonymous sign-in returned no uid" }
+        val uid = requireNotNull(result.user?.uid) { "Anonymous sign-in returned no uid" }
+        Log.d(TAG, "Anonymous sign-in succeeded: $uid")
+        return uid
     }
 
     /**
@@ -64,8 +70,10 @@ class AuthRepository(private val auth: FirebaseAuth) {
         val currentUser = auth.currentUser
         if (currentUser != null) {
             currentUser.linkWithCredential(firebaseCredential).await()
+            Log.d(TAG, "Linked Google account onto existing uid ${currentUser.uid}")
         } else {
-            auth.signInWithCredential(firebaseCredential).await()
+            val result = auth.signInWithCredential(firebaseCredential).await()
+            Log.d(TAG, "Signed in fresh with Google credential: ${result.user?.uid}")
         }
     }
 
