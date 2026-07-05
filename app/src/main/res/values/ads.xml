@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Google's public TEST ad unit IDs. TODO: once the AdMob account exists,
-     put the real unit IDs here and move these test IDs to a
-     src/debug/res/values/ads.xml overlay so debug builds keep serving test
-     ads (debug source set outranks main in resource merging). -->
+<!-- Production AdMob ad unit IDs. Debug builds override these with Google's
+     public test IDs via src/debug/res/values/ads.xml (the debug source set
+     outranks main in resource merging) — never serve real ads to dev builds;
+     self-clicks are invalid traffic that can get the account limited. -->
 <resources>
-    <string name="admob_banner_unit_id" translatable="false">ca-app-pub-3940256099942544/6300978111</string>
-    <string name="admob_interstitial_unit_id" translatable="false">ca-app-pub-3940256099942544/1033173712</string>
+    <string name="admob_banner_unit_id" translatable="false">ca-app-pub-2317372194650381/1333993469</string>
+    <string name="admob_interstitial_unit_id" translatable="false">ca-app-pub-2317372194650381/1126944051</string>
 </resources>

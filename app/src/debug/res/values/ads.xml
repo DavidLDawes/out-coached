@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Google's public TEST ad unit IDs — debug builds must never request real
+     ads (self-clicks are invalid traffic). This overlay outranks the
+     production IDs in main/res/values/ads.xml for debug builds only. -->
+<resources>
+    <string name="admob_banner_unit_id" translatable="false">ca-app-pub-3940256099942544/6300978111</string>
+    <string name="admob_interstitial_unit_id" translatable="false">ca-app-pub-3940256099942544/1033173712</string>
+</resources>
