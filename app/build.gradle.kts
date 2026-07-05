@@ -1,8 +1,8 @@
 import java.util.Properties
 
 plugins {
+    // Kotlin support is built into AGP 9+; no separate kotlin-android plugin.
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.google.services)
 }
@@ -19,12 +19,12 @@ val keystoreProperties = Properties().apply {
 
 android {
     namespace = "com.outcoached.app"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.outcoached.app"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
     }
@@ -49,19 +49,20 @@ android {
         }
     }
 
+    // Built-in Kotlin (AGP 9+) derives its jvmTarget from targetCompatibility
+    // below — no separate kotlin.compilerOptions.jvmTarget needed.
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = "17"
     }
 
     buildFeatures {
         compose = true
     }
 
+    // TODO: srcDirs() is deprecated in favor of the new `directories` set API
+    // (incompatible with Gradle 10), but the replacement's exact shape isn't
+    // settled in AGP 9.2's DSL yet — revisit when Gradle 10 support lands.
     sourceSets["main"].kotlin.srcDirs("src/main/kotlin")
     sourceSets["test"].kotlin.srcDirs("src/test/kotlin")
 }
@@ -82,9 +83,9 @@ dependencies {
     debugImplementation(libs.androidx.ui.tooling)
 
     implementation(platform(libs.firebase.bom))
-    implementation(libs.firebase.firestore.ktx)
-    implementation(libs.firebase.auth.ktx)
-    implementation(libs.firebase.functions.ktx)
+    implementation(libs.firebase.firestore)
+    implementation(libs.firebase.auth)
+    implementation(libs.firebase.functions)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.play.services)
 
@@ -93,4 +94,7 @@ dependencies {
     implementation(libs.googleid)
 
     testImplementation(libs.junit)
+    testImplementation(libs.mockk)
+    testImplementation(libs.turbine)
+    testImplementation(libs.kotlinx.coroutines.test)
 }
