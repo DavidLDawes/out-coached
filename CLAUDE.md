@@ -10,8 +10,12 @@ of rules that must not be silently violated while implementing it.
 a football game (run/pass + a specific outcome bucket) and wager play-credits
 on it, while watching on TV or listening on radio. A human **operator** drives
 the game by signaling snaps and entering results. Backend is Firebase
-(Firestore + Cloud Functions + Auth). No code exists yet; DESIGN.md is the
-spec being implemented.
+(Firestore + Cloud Functions + Auth). Phases 1–3 of DESIGN.md §9 are built and
+deployed (skeleton, settlement/money, leaderboards/FCM polish), plus a
+free-with-ads/one-time-premium monetization layer (DESIGN.md §10) not in the
+original build order. Remaining work is tracked in README.md's Status section
+(a live dry run, signed-release CI, and a couple of manual Play Console/
+Data-safety checks).
 
 **Not real-money gambling.** Credits only, no cash-out. If that ever changes,
 stop and re-read DESIGN.md's legal note before touching the wagering code.
@@ -68,13 +72,41 @@ See DESIGN.md §6 for the full schema. Key structural point: wagers live at
 parameter, not a UX tuning knob — see DESIGN.md §2.3 before changing the
 default or adding a way to override it per-play.
 
+## Monetization is a separate system from the wagering economy
+
+AdMob ads and the one-time "premium" (remove-ads) purchase are real-money
+commerce that must stay permanently decoupled from play-credits. This is the
+same category of rule as "not real-money gambling" in the legal note above —
+if the boundary ever blurs, stop and re-read DESIGN.md §10.
+
+- Nothing in `ads/` or `billing/` may read or write `balance`, `ledger`,
+  `settlement`, or wager documents. Nothing in the wagering path may compute
+  anything from `isPremium` beyond "does this player see ads."
+- `PurchaseEvaluator` (billing entitlement) is deliberately pure and
+  client-only — no server-side receipt verification exists. If that's ever
+  added, it's additive; don't repurpose it to gate settlement.
+- Interstitials fire only on period-marker breaks via `BreakInterstitialGate`
+  (End Q1/Half/End Q3/End Game; OT excluded because it resumes play) — never
+  mid-play. Any new ad surface must prove it can't fire between a play's OPEN
+  and SETTLED states.
+- Debug builds must always resolve Google's public test ad unit IDs
+  (`app/src/debug/res/values/ads.xml` overlays `app/src/main/res/values/ads.xml`)
+  — never let a debug build request real ads; self-clicks risk the AdMob
+  account.
+- Ad requests are gated on `ConsentManager.canRequestAds` (UMP/GDPR flow);
+  don't call `AdsController.initialize` or load an ad ahead of that.
+
 ## Build order (see DESIGN.md §9)
 
-1. Skeleton: schema + rules + operator play-state screen + player picks
+1. ✅ Skeleton: schema + rules + operator play-state screen + player picks
    (no money moving yet).
-2. Money: settlement Cloud Function, parimutuel math, ledger, refund/void/undo.
-3. Leaderboards + polish.
-4. Live dry run against a real broadcast.
+2. ✅ Money: settlement Cloud Function, parimutuel math, ledger, refund/void/undo.
+3. ✅ Leaderboards + polish (leaderboard doc/screen, result banners, FCM).
+4. ⬜ Live dry run against a real broadcast — not yet done.
+
+Plus, not in the original order: monetization (AdMob ads + premium IAP + UMP
+consent, DESIGN.md §10) is built; signed-release CI for the Android app is
+still outstanding.
 
 Don't jump ahead to leaderboards or polish before the settlement math in step 2
 has test coverage against the worked examples in DESIGN.md §4.3.

@@ -473,15 +473,115 @@ mean cheaters take money from the pool, not from the house.
 
 ## 9. Build order
 
-1. **Skeleton:** Firestore schema + rules; operator screen driving the play
+1. **Skeleton** ✅ — Firestore schema + rules; operator screen driving the play
    state machine; player screen with picks writing revisions. No money yet —
    playable as a pure prediction game in a week-ish of evenings.
-2. **Money:** settlement function (pools, payouts, ledger, balances), refund/
+2. **Money** ✅ — settlement function (pools, payouts, ledger, balances), refund/
    void/undo paths, unit tests on the parimutuel math (the worked examples in
    §4.3 become test cases), emulator-suite tests on the cutoff rule.
-3. **Leaderboards + polish:** leaderboard doc + screens, result animations,
+3. **Leaderboards + polish** ✅ — leaderboard doc + screens, result animations,
    FCM game-start pings.
-4. **Live dry run:** operate a real televised game with a handful of friends;
-   measure operator reaction times and revision timestamps against the lock
-   window — this is where 10 s vs 15 s stops being theory (§2.3) and the
-   bucket-tuning dataset starts accumulating.
+4. **Live dry run** ⬜ — not yet done. Operate a real televised game with a
+   handful of friends; measure operator reaction times and revision
+   timestamps against the lock window — this is where 10 s vs 15 s stops
+   being theory (§2.3) and the bucket-tuning dataset starts accumulating.
+
+Added after the fact, not part of the original four steps: **monetization**
+(§10) — AdMob ads, a one-time premium ad-removal purchase, and GDPR/UMP
+consent — is built. Outstanding around it: Android signed-release build/CI
+(Play Store publishing) isn't set up, and a couple of steps only exist in
+Play Console / can't be verified from the repo (see §10's closing note).
+
+---
+
+## 10. Monetization: ads & premium
+
+Added after the original four-phase plan (§9), once the core game was
+playable. Single-listing model: everyone gets the same free app with ads; a
+one-time non-consumable Play Billing purchase (`premium_upgrade`) permanently
+removes them, preserving identity, balance, and history across the upgrade —
+there is no separate free/premium app.
+
+**This is real-money commerce, and it is permanently decoupled from
+play-credits.** The same seriousness as the legal note at the top of this
+document applies here: the premium purchase buys ad-removal and nothing else.
+It must never grant, buy, or be computed from play-credits, wagers, or the
+ledger, and nothing in the wagering path may read purchase/ad state beyond a
+single boolean ("does this player see ads").
+
+### 10.1 Ad placements
+
+- **Banner:** an anchored adaptive AdMob banner docked above the in-game
+  bottom nav (`GameHomeScreen`) and on the join screen, paired with an inline
+  "Remove ads" button in the same spot the ad occupies — the upgrade offer
+  lives exactly where the ads are, and disappears the instant a purchase
+  completes (the composable emits nothing for premium users).
+- **Interstitials:** shown only at period-marker breaks — End Q1, Half, End
+  Q3, End Game. **OT is deliberately excluded** because it resumes play
+  rather than ending it; an interstitial there would interrupt a live period
+  the way a mid-play interstitial would. `BreakInterstitialGate` (pure,
+  unit-tested, no Android/ads imports) encodes the rules: the first observed
+  period value never fires (absorbs mid-break joins, process restarts,
+  rotation), repeated emissions of the same value never fire (Firestore
+  listeners can repeat themselves), and fires are rate-limited to once per 3
+  minutes (guards against an operator fat-fingering period buttons). An
+  interstitial is preloaded ahead of time and shown only if ready; a
+  not-yet-loaded ad is simply skipped for that break rather than delaying
+  play resumption.
+
+### 10.2 Entitlement (Play Billing)
+
+`PremiumRepository` wraps `BillingClient`: `isPremium` is a `StateFlow` seeded
+from a `SharedPreferences` cache at cold start (instant, offline-safe ad
+gating), then refreshed authoritatively via `queryPurchasesAsync` on every
+connect — this is what makes entitlement follow the Google Play account
+(not the app's Firebase identity) across reinstalls and new devices, and what
+lets a refund correctly revoke it. Unacknowledged purchases are acknowledged
+automatically (Play auto-refunds anything left unacknowledged for 3 days).
+
+`PurchaseEvaluator` is a pure function from a purchase list to an
+`Entitlement` (`isPremium`, tokens needing acknowledgment), kept free of any
+Billing SDK types so the rule is unit-tested directly: only a `PURCHASED`
+(not `PENDING`) `premium_upgrade` purchase counts.
+
+Entitlement verification is **client-side only, by design** — stakes are
+cosmetic play-credits with no cash value, so server-side receipt verification
+isn't worth its ops cost at this stage. If that calculus changes, add
+verification as a new check; don't repurpose the wagering backend to host it.
+
+### 10.3 Consent (GDPR / UMP)
+
+`ConsentManager` wraps Google's User Messaging Platform SDK per Google's
+reference flow: request a consent-info update on every launch, show the form
+only where required, and never request an ad until `canRequestAds` is true
+(true immediately for users outside a consent region, and from cache
+immediately on relaunch once consent has been gathered once). Ad
+initialization lives in `MainActivity` (not `Application.onCreate`) so it sits
+behind this gate. **Premium users skip the consent flow entirely** — no ads
+shown means nothing to gather consent for.
+
+A "Privacy options" link on the join screen reopens the consent form to
+change or revoke choices; it's shown only when
+`privacyOptionsRequirementStatus == REQUIRED` (the EEA/UK case under GDPR),
+per Google's Privacy & messaging program requirements.
+
+### 10.4 Ad account hygiene
+
+Production AdMob app ID and ad unit IDs live in `AndroidManifest.xml` and
+`app/src/main/res/values/ads.xml`. Debug builds override the ad unit IDs with
+Google's public test IDs via a `src/debug/res/values/ads.xml` resource
+overlay (debug resources outrank main) — debug builds must never be able to
+request a real ad, since self-clicks are invalid traffic that can get an
+AdMob account limited. `out-coached-web` serves `app-ads.txt` at the domain
+root declaring the AdMob publisher ID, per Google's authorized-sellers
+requirement.
+
+### 10.5 What's not verifiable from the code, and still needs doing
+
+- Confirm the `premium_upgrade` one-time product actually exists and is
+  priced in Play Console (the client references the product ID; nothing in
+  this repo creates it).
+- Confirm Play Console's Data safety section reflects what `privacy.html`
+  (out-coached-web) now discloses about AdMob and Billing data collection.
+- Android signed-release build/CI (needed before any Play Store listing)
+  is still not set up — CI currently builds and tests debug only.
