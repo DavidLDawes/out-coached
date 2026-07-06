@@ -51,7 +51,7 @@ fun AdBanner(modifier: Modifier = Modifier) {
                 AdView(context).apply {
                     val metrics = context.resources.displayMetrics
                     val adWidthDp = (metrics.widthPixels / metrics.density).toInt()
-                    setAdSize(AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, adWidthDp))
+                    setAdSize(AdSize.getLargeAnchoredAdaptiveBannerAdSize(context, adWidthDp))
                     adUnitId = context.getString(R.string.admob_banner_unit_id)
                     loadAd(AdRequest.Builder().build())
                     adView.value = this

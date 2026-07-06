@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.util.Log
 import com.google.android.gms.ads.AdRequest
+import com.google.android.gms.ads.AgeRestrictedTreatment
 import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
@@ -29,11 +30,11 @@ object AdsController {
     fun initialize(context: Context) {
         if (initialized || isPremium) return
         initialized = true
-        // 13+ audience with betting mechanics: not child-directed, but keep
-        // ad content rated Teen or below.
+        // 13+ audience with betting mechanics: general audience (no child
+        // treatment requested), but keep ad content rated Teen or below.
         MobileAds.setRequestConfiguration(
             RequestConfiguration.Builder()
-                .setTagForChildDirectedTreatment(RequestConfiguration.TAG_FOR_CHILD_DIRECTED_TREATMENT_FALSE)
+                .setAgeRestrictedTreatment(AgeRestrictedTreatment.UNSPECIFIED)
                 .setMaxAdContentRating(RequestConfiguration.MAX_AD_CONTENT_RATING_T)
                 .build(),
         )
