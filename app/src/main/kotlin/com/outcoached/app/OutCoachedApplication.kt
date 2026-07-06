@@ -16,5 +16,9 @@ class OutCoachedApplication : Application() {
             description = "Alerts when a game you've joined goes live"
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+
+        // Ads initialization happens in MainActivity, after the UMP consent
+        // flow allows it (and never for premium users).
+        AppContainer.premiumRepository.connect(this)
     }
 }

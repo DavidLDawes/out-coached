@@ -25,8 +25,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.activity.compose.LocalActivity
+import androidx.compose.material3.TextButton
 import com.outcoached.app.AppContainer
 import com.outcoached.app.R
+import com.outcoached.app.ads.AdBanner
+import com.outcoached.app.ads.ConsentManager
+import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -50,7 +55,7 @@ fun JoinGameScreen(onJoined: (gameId: String) -> Unit) {
         ActivityResultContracts.RequestPermission(),
     ) {}
 
-    Scaffold { padding ->
+    Scaffold(bottomBar = { AdBanner() }) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -102,6 +107,17 @@ fun JoinGameScreen(onJoined: (gameId: String) -> Unit) {
                         }
                     }
                 }) { Text("Sign in with Google to keep your identity across devices") }
+            }
+
+            // Consent revocation entry point — required (and shown) only in
+            // regions whose consent framework demands it, e.g. EEA/UK under
+            // GDPR. Google's Privacy & messaging program requires this link.
+            val privacyOptionsRequired by ConsentManager.privacyOptionsRequired.collectAsState()
+            val activity = LocalActivity.current
+            if (privacyOptionsRequired) {
+                TextButton(onClick = { activity?.let { ConsentManager.showPrivacyOptions(it) } }) {
+                    Text("Privacy options (ads consent)")
+                }
             }
         }
     }

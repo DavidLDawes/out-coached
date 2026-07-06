@@ -1,5 +1,7 @@
 package com.outcoached.app.ui
 
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.EmojiEvents
@@ -11,15 +13,22 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.outcoached.app.AppContainer
+import com.outcoached.app.ads.AdBanner
+import com.outcoached.app.ads.AdsController
+import com.outcoached.app.ads.BreakInterstitialGate
+import com.outcoached.app.ads.ConsentManager
 import com.outcoached.app.ui.leaderboard.LeaderboardScreen
 import com.outcoached.app.ui.leaderboard.LeaderboardViewModel
 import com.outcoached.app.ui.operator.OperatorScreen
@@ -41,8 +50,29 @@ fun GameHomeScreen(gameId: String) {
     val uid = AppContainer.authRepository.currentUid
     val isOperator = uid != null && game?.operatorUids?.contains(uid) == true
 
+    // Interstitials fire only on period-marker transitions (quarter/half/game
+    // ends) — DESIGN.md §3 markers are only written at breaks, so this can
+    // never interrupt a live play. Premium users: AdsController no-ops.
+    val activity = LocalActivity.current
+    val context = LocalContext.current
+    val interstitialGate = remember { BreakInterstitialGate() }
+    // Keyed on consent so the preload fires whenever the UMP flow finishes
+    // after this screen composed (it's a no-op until ads are allowed).
+    val canRequestAds by ConsentManager.canRequestAds.collectAsState()
+    LaunchedEffect(canRequestAds) { AdsController.preloadInterstitial(context) }
+    LaunchedEffect(game?.period) {
+        if (interstitialGate.onPeriodUpdate(game?.period) && activity != null) {
+            AdsController.showInterstitialIfReady(activity)
+        }
+    }
+
     Scaffold(
-        bottomBar = { GameBottomBar(navController, isOperator) },
+        bottomBar = {
+            Column {
+                AdBanner()
+                GameBottomBar(navController, isOperator)
+            }
+        },
     ) { padding ->
         NavHost(
             navController = navController,
