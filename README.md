@@ -73,15 +73,11 @@ purchase, UMP consent flow) — see DESIGN.md §10. The app runs against the
 live `out-coached` Firebase project; `app/google-services.json` is
 gitignored (see out-coached-backend's README for emulator-based local dev).
 
-**Remaining:**
-- A live dry run against a real broadcast (DESIGN.md §9 step 4) hasn't
-  happened yet.
-- Signed-release build/CI for the Android app (Play Store publishing) isn't
-  set up — CI currently only builds and tests debug.
-- Manual, not-verifiable-from-code: confirm the `premium_upgrade` one-time
-  product is created/priced in Play Console, and that its Data safety section
-  matches what `privacy.html` (out-coached-web) now discloses about AdMob/
-  Billing.
-- Known scoring gap (DESIGN.md §8): "fewest wrong" accuracy ranking rewards
-  skipping plays; needs a participation floor once games run long enough for
-  it to matter.
+**Remaining:** see DESIGN.md **§11 (Remaining work)** for the full, kept-current
+list — Play Console setup gates, verifying ads/consent against the real
+account rather than debug, instrumenting the live dry run as a data-collection
+exercise, keystore backup, Crashlytics, and game/operator provisioning
+tooling. Also: signed-release build/CI for the Android app isn't set up yet
+(CI currently only builds and tests debug), and the known scoring gap in
+DESIGN.md §8 ("fewest wrong" rewards skipping plays) is deferred pending
+longer games.
