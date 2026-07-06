@@ -52,22 +52,34 @@ play detection) that isn't needed to make the game work.
 
 ## Status
 
-**Phase 1 (skeleton) in progress.** [DESIGN.md](DESIGN.md) is the spec;
-[CLAUDE.md](CLAUDE.md) has the condensed rules an implementation must not
-violate (server-authoritative timestamps, append-only wagers, retroactive
-locking, money math only in the backend). Kotlin + Jetpack Compose app in
-`app/`; the Firebase backend (Firestore rules + Cloud Functions) lives in a
-separate sibling repo, **out-coached-backend** — split because it's a
-different toolchain (TypeScript/Node vs. Kotlin/Gradle) with its own deploy
-path. See DESIGN.md §5 for why Firebase.
+**Phases 1–3 (skeleton, money, leaderboards/polish) done, plus ads &
+premium.** [DESIGN.md](DESIGN.md) is the spec; [CLAUDE.md](CLAUDE.md) has the
+condensed rules an implementation must not violate (server-authoritative
+timestamps, append-only wagers, retroactive locking, money math only in the
+backend). Kotlin + Jetpack Compose app in `app/`; the Firebase backend
+(Firestore rules + Cloud Functions) lives in a separate sibling repo,
+**out-coached-backend** — split because it's a different toolchain
+(TypeScript/Node vs. Kotlin/Gradle) with its own deploy path. See DESIGN.md
+§5 for why Firebase.
 
 What exists: data models, Firestore repository wiring, player pick screen,
 operator SNAP/result-entry/void/period-marker screen, leaderboard screen,
-join-game flow. No money moving yet — that's phase 2 (settlement Cloud
-Function, parimutuel payouts, ledger), which lives in the backend repo.
-The app won't run against a real game until `app/google-services.json` is
-replaced with one downloaded from an actual Firebase project (gitignored;
-see out-coached-backend's README for emulator-based local dev instead).
+join-game flow, settlement/void/undo (backend), FCM game-live notifications
+and result banners, and a free-with-ads / one-time-premium monetization
+layer (AdMob banner + break-only interstitials, Play Billing "remove ads"
+purchase, UMP consent flow) — see DESIGN.md §10. The app runs against the
+live `out-coached` Firebase project; `app/google-services.json` is
+gitignored (see out-coached-backend's README for emulator-based local dev).
 
-Build order: playable prediction skeleton (no money moving) → settlement and
-payouts → leaderboards and polish → a live dry run against a real broadcast.
+**Remaining:**
+- A live dry run against a real broadcast (DESIGN.md §9 step 4) hasn't
+  happened yet.
+- Signed-release build/CI for the Android app (Play Store publishing) isn't
+  set up — CI currently only builds and tests debug.
+- Manual, not-verifiable-from-code: confirm the `premium_upgrade` one-time
+  product is created/priced in Play Console, and that its Data safety section
+  matches what `privacy.html` (out-coached-web) now discloses about AdMob/
+  Billing.
+- Known scoring gap (DESIGN.md §8): "fewest wrong" accuracy ranking rewards
+  skipping plays; needs a participation floor once games run long enough for
+  it to matter.
