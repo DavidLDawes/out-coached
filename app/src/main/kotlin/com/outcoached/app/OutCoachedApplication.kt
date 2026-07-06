@@ -3,7 +3,6 @@ package com.outcoached.app
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import com.outcoached.app.ads.AdsController
 
 /** minSdk is already 26 (O), so notification channels are unconditionally required — no version check. */
 class OutCoachedApplication : Application() {
@@ -18,8 +17,8 @@ class OutCoachedApplication : Application() {
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
 
-        // Billing first so the cached entitlement can veto ad initialization.
+        // Ads initialization happens in MainActivity, after the UMP consent
+        // flow allows it (and never for premium users).
         AppContainer.premiumRepository.connect(this)
-        AdsController.initialize(this)
     }
 }

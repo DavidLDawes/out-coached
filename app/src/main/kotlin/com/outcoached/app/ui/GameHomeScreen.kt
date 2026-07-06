@@ -28,6 +28,7 @@ import com.outcoached.app.AppContainer
 import com.outcoached.app.ads.AdBanner
 import com.outcoached.app.ads.AdsController
 import com.outcoached.app.ads.BreakInterstitialGate
+import com.outcoached.app.ads.ConsentManager
 import com.outcoached.app.ui.leaderboard.LeaderboardScreen
 import com.outcoached.app.ui.leaderboard.LeaderboardViewModel
 import com.outcoached.app.ui.operator.OperatorScreen
@@ -55,7 +56,10 @@ fun GameHomeScreen(gameId: String) {
     val activity = LocalActivity.current
     val context = LocalContext.current
     val interstitialGate = remember { BreakInterstitialGate() }
-    LaunchedEffect(Unit) { AdsController.preloadInterstitial(context) }
+    // Keyed on consent so the preload fires whenever the UMP flow finishes
+    // after this screen composed (it's a no-op until ads are allowed).
+    val canRequestAds by ConsentManager.canRequestAds.collectAsState()
+    LaunchedEffect(canRequestAds) { AdsController.preloadInterstitial(context) }
     LaunchedEffect(game?.period) {
         if (interstitialGate.onPeriodUpdate(game?.period) && activity != null) {
             AdsController.showInterstitialIfReady(activity)

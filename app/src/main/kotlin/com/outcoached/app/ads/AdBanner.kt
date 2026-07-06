@@ -30,7 +30,8 @@ import com.outcoached.app.R
 @Composable
 fun AdBanner(modifier: Modifier = Modifier) {
     val isPremium by AppContainer.premiumRepository.isPremium.collectAsState()
-    if (isPremium) return
+    val canRequestAds by ConsentManager.canRequestAds.collectAsState()
+    if (isPremium || !canRequestAds) return
 
     val activity = LocalActivity.current
     val adView = remember { mutableStateOf<AdView?>(null) }

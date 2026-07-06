@@ -42,7 +42,7 @@ object AdsController {
     }
 
     fun preloadInterstitial(context: Context) {
-        if (isPremium || loading || interstitial != null) return
+        if (isPremium || !ConsentManager.canRequestAds.value || loading || interstitial != null) return
         // Covers entitlement flipping premium→free after a refund, where the
         // premium-skipped Application.onCreate init never ran.
         initialize(context)
