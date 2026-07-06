@@ -4,7 +4,9 @@ A real-time "be the coach" game for football fans. While you watch on TV or
 listen on the radio, you predict what happens on the next play — before it
 happens — and wager play-credits against everyone else playing along.
 
-Full design and rationale: **[DESIGN.md](DESIGN.md)**.
+Full design and rationale: **[DESIGN.md](DESIGN.md)**. Staffing and running
+real-world game operators (redundancy, training, remote/international games):
+**[OPERATIONS.md](OPERATIONS.md)**.
 
 ## How a play works
 
