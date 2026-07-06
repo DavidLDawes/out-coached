@@ -488,9 +488,8 @@ mean cheaters take money from the pool, not from the house.
 
 Added after the fact, not part of the original four steps: **monetization**
 (§10) — AdMob ads, a one-time premium ad-removal purchase, and GDPR/UMP
-consent — is built. Outstanding around it: Android signed-release build/CI
-(Play Store publishing) isn't set up, and a couple of steps only exist in
-Play Console / can't be verified from the repo (see §10's closing note).
+consent — is built. See §11 for the full list of what's still outstanding
+around it and around operating real games.
 
 ---
 
@@ -576,12 +575,119 @@ AdMob account limited. `out-coached-web` serves `app-ads.txt` at the domain
 root declaring the AdMob publisher ID, per Google's authorized-sellers
 requirement.
 
-### 10.5 What's not verifiable from the code, and still needs doing
+### 10.5 What's not verifiable from the code
 
-- Confirm the `premium_upgrade` one-time product actually exists and is
-  priced in Play Console (the client references the product ID; nothing in
-  this repo creates it).
-- Confirm Play Console's Data safety section reflects what `privacy.html`
-  (out-coached-web) now discloses about AdMob and Billing data collection.
-- Android signed-release build/CI (needed before any Play Store listing)
-  is still not set up — CI currently builds and tests debug only.
+See §11 for the full remaining-work list — items 1–3 there are Play
+Console/account setup and verification steps specific to this monetization
+layer that nothing in the repo can confirm or exercise.
+
+---
+
+## 11. Remaining work
+
+Concrete, unfinished items as of the ads/premium build landing. Unlike §9's
+build order, this section is expected to be edited in place as items close
+out — check items off or delete them rather than letting this drift into a
+second, stale to-do list.
+
+### 11.1 Play Console setup (not app code — nothing in either repo can do this)
+
+The `premium_upgrade` one-time product referenced by `PurchaseEvaluator`
+(§10.2) has to actually be **created and priced in Play Console** before the
+purchase flow can succeed at all — the client only references the product
+ID string; no code path creates the product itself. Two more Play Console
+gates sit alongside it, both separate from any in-app toggle:
+
+- **Data safety section** must match what `privacy.html` (out-coached-web)
+  now discloses about AdMob and Billing data collection — Play's review
+  checks this against the actual app behavior, not against intent.
+- **Ads content declaration** (the app contains ads) must be completed
+  accurately — a different Play Console form from Data safety, easy to miss.
+
+None of these three can be verified by reading this repo; they have to be
+checked directly in Play Console before a production release.
+
+### 11.2 Debug ads prove the code path, not the AdMob account
+
+Debug builds always resolve Google's public test ad unit IDs by design
+(§10.4) — real ad unit IDs are structurally unreachable from a debug build.
+That means "ads look right in debug" can only tell you the integration
+compiles and calls the SDK correctly; it says nothing about whether the
+**real AdMob account** is approved and actually serving. Before trusting ads
+in production:
+
+- Ship an **internal testing track** release (real ad unit IDs, real
+  `APPLICATION_ID`) and confirm real ads actually render and an impression
+  registers in the AdMob dashboard.
+- Budget calendar time for this: new AdMob accounts/apps can require a
+  review/approval period before they serve at all — don't assume the first
+  internal-track build will show real ads immediately.
+
+### 11.3 The UMP/GDPR consent flow is currently untested end-to-end
+
+Google's UMP SDK only shows the consent form for devices it detects as
+EEA/UK geography (§10.3) — a US test device will simply never see it, so
+"the consent code compiles and `canRequestAds` becomes true" is not the same
+as having actually verified the form itself. To exercise it for real:
+
+- Use `ConsentDebugSettings` with a debug geography override (Google's
+  supported way to force the EEA/UK path on a non-EEA/UK test device), or
+- Test from a device/VPN actually located in-region.
+
+An untested consent flow is a real compliance risk the first time an
+EEA/UK player joins a game, not just a cosmetic gap.
+
+### 11.4 The live dry run is a data-collection exercise, not just a smoke test
+
+DESIGN.md explicitly defers two decisions to real play data rather than
+guessing twice (§3.1, §2.3): the **outcome bucket list** and the **10s vs.
+15s lock window**. The dry run in §9 step 4 is the point at which that data
+starts existing — treat it as an instrumented exercise, not a pass/fail
+check that "the app works":
+
+- Capture each play's `snapAt` alongside an independent stopwatch time on
+  the *true* snap (someone watching live TV, comparing against the
+  radio-triggered SNAP), broken out **per feed type** (home radio vs.
+  streaming vs. TV) — this is what turns §2.3's lock-window analysis from a
+  table of assumptions into a decision backed by measurement.
+- Log how often actual plays would have fallen outside a 10s vs. a 15s
+  window, to make the tradeoff concrete rather than theoretical.
+- Note which outcome buckets got used and how unevenly, to start informing
+  whether the 7 run / 10 pass buckets in §3.1 need to be re-split.
+
+Do this for a handful of games, not every game — it's a calibration
+exercise with diminishing returns, not an ongoing operational requirement.
+
+### 11.5 Play App Signing / keystore backup
+
+Flagged before and worth restating because it's unrecoverable if missed:
+back up the release signing keystore (and its credentials) **before** the
+first Play Store upload, not after. Losing it means losing the ability to
+ship updates to an already-published app — there is no recovery path once
+users have installed a build signed with a key nobody has anymore.
+
+### 11.6 Crashlytics still isn't wired in
+
+DESIGN.md §5.1 anticipated Crashlytics/Analytics for this exact phase; it
+hasn't been added yet. This stops being a nice-to-have once operators are
+running games unsupervised across multiple cities (see OPERATIONS.md): a
+silent operator-side crash and "the operator just didn't show up" are
+currently indistinguishable from the player side, which is precisely the
+failure mode the operator-redundancy plan is meant to catch. Wire this in
+before relying on redundancy to actually catch failures rather than just
+theoretically covering for them.
+
+### 11.7 No tooling to create games or assign operators
+
+Today, creating a game and populating `operatorUids` happens only via a
+dev-only seed script (`functions/src/scripts/seedGame.ts`, run against the
+emulator) or a manual Firestore console edit against prod — and
+`firestore.rules` deliberately locks `operatorUids` against client writes
+(a game doc update can't change its own operator list), which is correct
+for security but means there is currently **no way for a non-developer to
+create a game or add/rotate operators for an upcoming one.** This blocks
+OPERATIONS.md's staffing plan past a single manually-provisioned pilot game:
+before onboarding contracted operators across multiple venues, this needs
+at minimum an admin-only callable Cloud Function (or small internal tool)
+to create a game and set/rotate its operator roster — see OPERATIONS.md §2
+for the full context.
