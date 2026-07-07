@@ -19,14 +19,30 @@ predictions, real-money wagering.
 
 ## 1. Roles
 
+**As of §12, games are crowd-run by default, with minimal human overhead —
+not the live per-play operator model this section originally described.**
+§2–§11 below describe the underlying mechanics (timing, settlement, data
+model) in terms of "the operator" because that's the simpler frame to
+introduce them in, and those mechanics don't actually care *who* or *what*
+provides a signal like `snapAt` or a play's result — only that it's
+server-timestamped and rule-enforced. §12 is where the real answer to "who
+provides that signal" lives. Read §2–§11 for the *mechanics*, §12 for the
+*actual operating model*.
+
 | Role | Client | Responsibilities |
 |---|---|---|
-| Player | Android app | Pick run/pass + outcome bucket, set stake, watch balance and leaderboards |
-| Operator | Same Android app, role-gated screen | Signal snap / flags, enter play results, mark quarter/half/OT/game boundaries, correct mistakes |
+| Player | Android app | Pick run/pass + outcome bucket, set stake, watch balance and leaderboards — and, under §12, also supplies the crowd signals (snap, kickoff, period markers, play type, result) that a live operator used to enter |
+| Scheduling admin | Same Android app or an admin tool (§12.10, §11.7) | Creates a game ahead of time, sets its config and scheduled start — no live involvement during the broadcast |
+| Monitor | Same Android app or a dedicated console (§12.9) | One person on duty at a time, watching across *all* currently-live games (not one per game) — reviews flagged plays, decides on `end_game`/`start_ot` holds, holds VOID/UNDO authority |
 | Backend | Firebase (audited in §5) | Timestamping, lock enforcement, settlement math, balances, leaderboards |
 
-The operator is a trusted human. They should not also play in the game they
-operate (see §8, anti-cheat).
+The historical live, per-play "operator" role (signal snap, enter results,
+mark period boundaries) is superseded by §12 as the default — it's kept as a
+fallback concept only insofar as small/under-quorum games degrade to voiding
+plays rather than settling them (§12.6), not by reintroducing a live human.
+Whoever holds monitor authority is a trusted human and should not also play
+(with stakes) in a game they have override power over (§8, anti-cheat) —
+this now attaches to monitor authority, not to a per-game operator role.
 
 ---
 
@@ -475,7 +491,10 @@ Recomputed by the settlement function each play; one public doc (§6).
 Anti-cheat summary: server timestamps + retroactive cutoff (§2), append-only
 wagers, function-only money writes, operator can't hold player balance in the
 game they operate (enforced in rules: `operatorUids` may not have a player doc
-with nonzero stakes in the same game). Collusion with a fast-feed friend is
+with nonzero stakes in the same game). Under §12, `operatorUids` only confers
+scheduling authority, and the live override power this rule really guards
+against belongs to the `monitor` claim instead — the same conflict-of-interest
+rule applies there too (§12.9). Collusion with a fast-feed friend is
 mitigated by the lock window (§2.3), not eliminated — parimutuel pools at least
 mean cheaters take money from the pool, not from the house.
 
@@ -713,45 +732,43 @@ for the full context.
 
 ---
 
-## 12. Proposed: crowd-run games
+## 12. Crowd-run games — the operating model
 
-**Status: proposed, not built.** Everything in this section is a design
-decision made ahead of implementation, the same way §3.1's bucket list is
-flagged as a first pass — treat the parameters here as starting points
-pending real data, not final numbers. This section **extends**, rather than
-replaces, §1–§3: the live, per-play operator role described there still
-exists and remains the default for small/under-quorum games (§12.6); this
-adds a second path, sourced entirely from players' own clients, that can
-substitute for it — snap timing and play/result reporting (§12.2–§12.4),
-kickoff and every period transition (§12.2, §12.9), even a "Commercial"/
-"Game" ad-display toggle (§12.8) — for games large enough to trust the
-crowd. Taken together, a game meeting that bar needs no live human at all,
-only someone who scheduled it in advance (§12.10) and a small async pool
-who can be paged if something stalls or looks wrong (§12.6, §12.9).
+**Status: proposed, not built, but this is the target architecture, not an
+optional mode for large broadcasts only.** Everything in this section is a
+design decision made ahead of implementation, the same way §3.1's bucket
+list is flagged as a first pass — treat the parameters here as starting
+points pending real data, not final numbers. This section **supersedes**
+§1–§3's live, per-play operator description as the actual operating model:
+snap timing, kickoff, every period transition, play type, result, and even
+a "Commercial"/"Game" ad-display toggle all come from the players
+themselves (§12.2–§12.4, §12.8). The only humans involved are whoever
+schedules a game in advance (§12.10) and a **single monitor**, on duty at a
+time, watching across all currently-live games rather than one per game
+(§12.6, §12.9) — deliberately minimal overhead, not a smaller version of the
+old per-game staffing model.
 
 ### 12.1 Motivation and role split
 
-OPERATIONS.md's staffing model (3–4 trusted operators per game) is expensive
-to scale, especially for large or high-profile broadcasts. This proposal
-moves essentially all *live* operator responsibility to a crowd-consensus
-mechanism sourced from every player's own client — kickoff, quarter/half/
-overtime transitions, and game end included, not just snap timing and
-play/result reporting:
+OPERATIONS.md's original staffing model (3–4 trusted operators per game) is
+expensive to scale, especially for large or high-profile broadcasts — and,
+per this decision, is no longer the plan at all. This is the actual role
+split going forward:
 
 | Stays with a human | Moves to crowd consensus |
 |---|---|
-| Scheduling the game ahead of time (§12.10) | Kickoff, and every period transition (End Q1, Half, End Q3, End Game, start/end of each OT — §12.2) |
-| Async review of flagged/stalled events (§12.6, §12.9) — not a live presence | Snap timing (§12.2) |
-| VOID/UNDO when something's actually wrong (now invoked by the moderation pool, not a live operator — §12.9) | Play type and outcome bucket (§12.3) |
+| Scheduling the game ahead of time (§12.10) — per-game, one-time, no live involvement | Kickoff, and every period transition (End Q1, Half, End Q3, End Game, start/end of each OT — §12.2) |
+| The monitor: one person on duty at a time, watching across *all* currently-live games, not one per game (§12.6, §12.9) | Snap timing (§12.2) |
+| VOID/UNDO when something's actually wrong — monitor authority, not a per-game role (§12.9) | Play type and outcome bucket (§12.3) |
 
-The live, per-play operator role this proposal originally kept (§12.1's
-first draft) turns out not to be load-bearing once kickoff and period
-markers move too: **a fully crowd-run game needs no live human at all**,
-only someone who scheduled it in advance and a small async pool who can be
-paged if something stalls or looks wrong. Small/under-quorum games still
-fall back to a live operator for everything (§12.6) — this section just
-stops assuming a live operator is available at all for the games where the
-crowd is large enough to trust.
+**There is no live per-game operator in this model, full stop** — not for
+big broadcasts, not for small friend games. A game that's too small or too
+sparse to reach the quorum a given signal needs doesn't fall back to a human
+entering things manually; it falls back to voiding the affected play
+(§12.6). That's a deliberate, honest tradeoff: minimal human overhead means
+a small game plays in a rougher, more-voided-plays mode rather than getting
+a dedicated person, and §12.6 is tuned to scale its bar down for small
+games rather than leave them permanently stuck below a fixed threshold.
 
 ### 12.2 Moment-signal burst detection (snap, kickoff, and period markers)
 
@@ -806,9 +823,8 @@ quorum/threshold than type/result voting (§12.6) — a slightly early or late
 period marker costs almost nothing, unlike a wrong settlement. `start_ot` and
 especially `end_game` are the exception (§12.9). If even a lenient quorum
 never crosses threshold (a real transition the crowd is too sparse or slow to
-signal), the fallback is the async moderation pool manually confirming it —
-not a live operator, since under this proposal one may not exist for this
-game at all.
+signal), the fallback is the on-duty monitor manually confirming it — there
+is no live operator to fall back to in this model.
 
 ### 12.3 Type and result consensus
 
@@ -910,24 +926,36 @@ games/{gameId}.config
   + endGameGraceSeconds                 // §12.9, starting guess 120s
   + joinWindowSeconds                   // §12.10, starting guess 300s (5 min)
   + typeVoteStableShare, typeVoteTimeoutSeconds, resultVoteTimeoutSeconds
-  + reportQuorumMin, reportMarginAutoTrust, reportMarginSuspicious
+  + reportQuorumMin, reportQuorumShare   // §12.6 — lesser-of, small-game scaling
+  + reportMarginAutoTrust, reportMarginSuspicious
   + reportingBonusCredits
   + passBucketAdjacency                // e.g. [["sack","scramble"]] — §12.4
   + stakeConcentrationCapFraction
 ```
 
+**Monitor authority is a global Firebase Auth custom claim (`monitor:
+true`), not a per-game Firestore list.** `operatorUids` still exists and
+still gates per-game actions, but under §12 its only remaining meaning is
+*scheduling/config authority for that specific game* (§12.10) — it is no
+longer who can SNAP, VOID, or enter a result. VOID, UNDO, and cancelling an
+`endGameHoldUntil` (§12.9) check the `monitor` claim instead, checked
+against every game the monitor might act on, not a list scoped to one.
+This is the structural reason the two roles in §12.1's table need different
+mechanisms: scheduling is naturally per-game, monitoring is naturally
+cross-game.
+
 New Cloud Functions: a report-write trigger (dispatches on `phase`), a
 scheduled timeout sweep (§12.3), and a reporting-accuracy settlement step
 that runs alongside the existing `settlePlayHandler`.
 
-### 12.6 Sybil resistance: quorum-gated hybrid (decided)
+### 12.6 Sybil resistance: quorum gate, VOID on shortfall (decided)
 
 Anonymous Firebase Auth plus a free grubstake makes a "voter" free to create
 — any Sybil-resistance built on raw account count is weak by construction.
 Rather than treat this as solvable outright, the design leans on raising the
 cost of a fake voter, requiring a comfortable margin instead of a bare
 majority before trusting the crowd unsupervised, and catching what slips
-through with detection plus a human escalation path.
+through with detection plus a monitor escalation path.
 
 **Eligibility to report on a pool** — all three required:
 1. An active stake > 0 on *that specific pool*, *that specific play* (ties
@@ -937,45 +965,54 @@ through with detection plus a human escalation path.
 3. The account was linked before the game's scheduled start (blocks
    same-day mass signup targeted at one game).
 
-**Auto-trust the crowd result, no operator involved, when:**
-- `reportQuorumMin` distinct eligible reporters voted on that pool
-  (starting point: 15), **and**
+**Auto-trust the crowd result when:**
+- the eligible-reporter count meets quorum, **and**
 - the majority share is ≥ `reportMarginAutoTrust` (starting point: 65% — not
   a bare majority; a thin win is exactly what an adversary can most easily
   manufacture, and exactly the case where §12.4's ledger backfires, since
   colluders who *are* the majority reward each other and penalize honest
   dissenters).
 
-**Below quorum or margin:** falls back per-game, not per-emergency. If the
-game has an assigned operator, they enter the result manually — today's
-model, unchanged. If not, and quorum isn't met within a timeout, VOID and
-refund that play (existing mechanism) — a game without an operator plays in
-a degraded mode (occasional voided plays) rather than requiring a standing
-operator to exist at all.
+**Quorum scales down for small games — this stopped being optional the
+moment crowd-run became the default rather than a large-broadcast opt-in.**
+A flat `reportQuorumMin` (starting point: 15) protects a huge crowd from a
+small committed clique, but would leave a 20-person friend game
+permanently below quorum no matter how honestly everyone reports. Quorum is
+instead **the lesser of** `reportQuorumMin` **and** a fraction of that pool's
+currently-eligible active players (config `reportQuorumShare`, starting
+point: 60%) — large games are protected by the absolute floor, small games
+get an achievable bar sized to how many people are actually there.
+
+**Below quorum or margin: VOID and refund the play (existing mechanism) —
+the only fallback, not a branch.** There is no live operator to hand this
+to. A game that can't reach its (possibly small-game-scaled) quorum plays in
+a degraded mode — occasional voided plays instead of settled ones — rather
+than requiring a standing human to exist for it at all. This is the direct,
+accepted cost of minimal operator overhead, not a gap to close later.
 
 **Non-blocking fraud detection above quorum.** Settlement doesn't wait on
 this, but flags a play for after-the-fact review (`reportingFlag` on the
-play doc, feeding a moderation queue) when: margin lands in the
+play doc, feeding the monitor's queue) when: margin lands in the
 `reportMarginSuspicious` band (65–75% — technically cleared but thin), the
 winning side's stake is unusually concentrated in a few large wagers, or a
 disproportionate share of the decisive margin came from recently-linked
-accounts. A small on-call moderation pool — not per-game live operators, a
-handful of people triaging exception queues across many concurrent games —
-reviews flagged plays and can reverse via the existing UNDO path. The
-existing anti-cheat rule that an operator can't hold player stakes in a game
-they oversee (§8) should extend to this moderation pool for whatever games
-they review.
+accounts. The on-duty monitor (§12.9) reviews flagged plays and can reverse
+via the existing UNDO path. The existing anti-cheat rule that an operator
+can't hold player stakes in a game they oversee (§8) now attaches to monitor
+authority — whoever is on duty shouldn't be reviewing (or overriding) a game
+they have stakes in.
 
 **Independent guardrail:** cap any single wager at `stakeConcentrationCapFraction`
 of its pool's opposing stakes (starting point: 25%), bounding the maximum
-payoff of a successful manipulation regardless of how the vote was won. This
-is arguably worth adding to the existing operator-driven model too, not just
-this proposal.
+payoff of a successful manipulation regardless of how the vote was won.
 
-**What this buys, operationally:** large, well-attended broadcast games —
-where OPERATIONS.md's staffing problem is worst — get full crowd automation.
-Small friend-group games keep today's trusted-operator model by default,
-which costs nothing since a host is trivially available there anyway.
+**What this buys, operationally:** every game runs with the same minimal
+overhead — a scheduler ahead of time, one monitor on duty across everything
+currently live. Large, well-attended broadcasts get a comfortable margin
+above quorum almost automatically; small games get a scaled-down bar
+appropriate to their size, and pay for the difference in occasional voided
+plays rather than needing a dedicated person the way OPERATIONS.md's
+original model required.
 
 ### 12.7 Open questions / what needs real data before shipping
 
@@ -998,11 +1035,26 @@ which costs nothing since a host is trivially available there anyway.
   (kickoff, half, end of game) is relative to the much more frequent `snap`
   signal, since a threshold tuned against snap behavior won't automatically
   be right for something that happens four or five times a game.
-- Whether a fully crowd-run game (no live operator at all, §12.1) needs its
-  own minimum-quorum floor to even be *offered* as a mode — distinct from
-  the per-signal quorum in §12.6 — so that a game nobody expected to be
-  large doesn't end up crowd-run with too few players to ever cross any
-  threshold at all.
+- ~~Whether a fully crowd-run game needs its own minimum-quorum floor to
+  even be offered as a mode.~~ Resolved by making it the only mode: §12.6's
+  `reportQuorumShare` scales quorum down for small games instead, so there's
+  no separate "is this game eligible for crowd-run" gate to design.
+- `reportQuorumShare` (§12.6) is a new starting guess (60%) with no data
+  behind it at all — unlike the other tunables, there's no larger-scale
+  precedent to lean on here since it only exists because crowd-run became
+  the default; the dry run needs to specifically include some small-group
+  test games to calibrate it, not just one large one.
+- **Single-monitor capacity (new):** how many concurrent live games can one
+  person realistically watch before flagged plays and grace-period holds
+  start getting missed by default rather than by design? NFL Sundays cluster
+  into a handful of concurrent windows (early/late/primetime), which bounds
+  this somewhat, but the real number needs Phase C-style data, not a guess —
+  see OPERATIONS.md.
+- Whether the monitor role needs to be a rotating single seat (one person
+  "on duty" per shift, handing off explicitly) or could ever be more than
+  one person watching the same dashboard without becoming the old
+  per-game-team model again — a staffing/process question, not an
+  architecture one; see OPERATIONS.md.
 
 ### 12.8 Commercial/Game ad mode (extends §10.1)
 
@@ -1068,47 +1120,70 @@ gambling-adjacent (which can restrict eligible advertiser demand even though
 this is legally credits-only, not real-money gambling — CLAUDE.md's own
 distinction). Treat these figures as planning inputs, not a commitment.
 
-### 12.9 Irreversible markers: grace period + moderation review
+### 12.9 The monitor: grace period, VOID/UNDO authority, and console
 
-`end_game` (and, to a lesser degree, `start_ot`) are different from the
-routine period markers in one important way: **finalizing a game publishes
-the leaderboard and freezes it (§3, §8)**, which is much harder to walk back
-than a slightly-early `end_q1`. Under the original design this was exactly
-why period markers stayed with a trusted live operator; under a fully
-crowd-run game there is no live operator to catch a premature or
-malicious-looking `end_game` burst before it does damage.
+**One person, on duty at a time, watching across every currently-live game**
+— not a per-game role, not a team reviewing the same thing together. This
+is the entire live human presence in the operating model (§12.1).
 
-Mitigation: `end_game` (and `start_ot`) don't finalize immediately on burst
-detection. They enter a short **grace/hold period** (config
-`endGameGraceSeconds`, starting guess: 120s) during which:
+**`end_game` and `start_ot` get a grace period, not instant finalization.**
+They're different from the routine period markers in one important way:
+finalizing a game publishes the leaderboard and freezes it (§3, §8), which
+is much harder to walk back than a slightly-early `end_q1`. `end_game` (and
+`start_ot`) enter a short **grace/hold period** (config `endGameGraceSeconds`,
+starting guess: 120s) during which:
 
-- The moderation pool from §12.6 gets an async notification (not a live
-  page — these are rare, once or twice a game) and can cancel the
-  transition the same way UNDO already reverses a bad settlement.
+- The monitor's console surfaces the pending hold prominently (with a
+  countdown, since this is the one place in the model where a short response
+  window actually matters) and can cancel it the same way UNDO already
+  reverses a bad settlement.
 - The transition becomes permanent automatically once the grace period
-  elapses without a cancellation — this is what actually replaces the
-  "confirm dialog and a trusted human" the original design leaned on for
-  these markers: a short delay and an async human backstop, instead of a
-  human in the loop at the moment of the click.
+  elapses without a cancellation. **This fails safe, not stuck**: if the
+  monitor is looking at a different game when a hold comes up, the crowd's
+  call simply stands — nobody is blocked waiting on a human who may not be
+  watching this particular game at this particular moment. That's what makes
+  a single monitor (rather than a per-game one) workable at all.
 
-**VOID/UNDO authority moves with the power, not the label.** Since the
-scheduling operator (§12.10) has no live presence in this model, VOID and
-UNDO are invoked by whoever's on the moderation pool reviewing a flagged
-play or a grace-period hold — not by `operatorUids`. The anti-cheat rule in
-§8 (an operator can't hold player stakes in a game they have override power
-over) should follow accordingly: it's the moderation pool's conflict of
-interest to manage per game they review, not the scheduling operator's, who
-by this point has no live power left to abuse.
+**VOID/UNDO authority belongs to the monitor claim, not `operatorUids`.**
+The scheduling admin (§12.10) has no live presence in this model at all, so
+VOID, UNDO, and cancelling a grace-period hold all check the global
+`monitor` custom claim (§12.5) instead. The anti-cheat rule in §8 (can't
+hold player stakes in a game you have override power over) attaches to
+monitor authority accordingly — whoever is on duty shouldn't have stakes in
+any game they might act on while on shift.
+
+**The monitor console** (a new admin surface, not yet designed in detail)
+needs, at minimum:
+- A list of currently-live games with a basic health signal per game —
+  distinguishing "no snap burst in a while because of a real stoppage
+  (injury, replay review)" from "no snap burst because the crowd's
+  disengaged or something's broken" is mostly a matter of showing recency
+  of `momentSignals` activity next to the game's own pacing, not a solved
+  problem worth over-engineering up front.
+- The flagged-play queue from §12.6, reviewable at whatever pace, with
+  VOID/UNDO actions available inline.
+- Pending `end_game`/`start_ot` holds, prominently, with the countdown to
+  auto-finalization and a one-tap cancel.
+
+**One real limitation this plan is honest about, not solving here:** UNDO
+only reverses the *most recently settled* play (§3, CLAUDE.md rule #5). A
+flagged play the monitor gets to during a slower review pass, after several
+more plays have since settled on top of it, isn't cleanly reversible through
+that mechanism — this needs either a much tighter review cadence than
+"whenever," or a broader manual/admin correction path than exists today. Not
+resolved by this section; see OPERATIONS.md.
 
 ### 12.10 Scheduled games and the join window
 
-The operator's remaining job, once kickoff and period markers move to the
-crowd (§12.2), is purely administrative and happens well before the
-broadcast: create the game, set its config (buckets, lock window, grubstake
-— §6), and set `scheduledStartAt`. Players can join starting
-`scheduledStartAt − joinWindowSeconds` (config, starting guess: 5 minutes) —
-creating a player doc, getting their grubstake, seeing who else has joined —
-but nothing wagerable exists yet.
+**The scheduling admin's entire job is administrative, and happens well
+before the broadcast**: create the game, set its config (buckets, lock
+window, grubstake — §6, plus §12.6's `reportQuorumMin`/`reportQuorumShare`
+if this game's expected size warrants tuning them), and set
+`scheduledStartAt`. Nothing about this role is live — there is no reason for
+whoever schedules a game to be present, let alone watching, once it starts.
+Players can join starting `scheduledStartAt − joinWindowSeconds` (config,
+starting guess: 5 minutes) — creating a player doc, getting their grubstake,
+seeing who else has joined — but nothing wagerable exists yet.
 
 **The scheduled time is a join-window gate, not the actual kickoff.** Real
 broadcasts don't start exactly on schedule (pre-game ceremonies, weather,
@@ -1120,5 +1195,6 @@ happen over what was scheduled to happen.
 This is what makes §11.7's previously-flagged gap load-bearing rather than
 just an inconvenience: **a game literally cannot exist for players to join
 under this model without the game-creation/scheduling tool that gap
-describes.** Closing §11.7 stops being a nice-to-have the moment any game
-is meant to run without a live operator.
+describes.** Closing §11.7 is a prerequisite for this whole section, not an
+optional nicety — there is no manual fallback once live operators are gone
+entirely.
