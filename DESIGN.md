@@ -156,16 +156,26 @@ leaderboards). Markers are events on the game, not play states.
 ### 3.1 Outcome buckets (initial, tuning deferred)
 
 - **Run:** loss of yards · 0 yards · 1 · 2 · 3 · 4 · 5+ yards (7 buckets)
-- **Pass:** interception · sack · scramble · incompletion · loss of yards ·
-  0 yards · 1–3 · 4–8 · 9–15 · 16+ yards (10 buckets)
+- **Pass:** four one-off outcomes — **Incomplete · Intercepted · Sack ·
+  Scramble** — plus six completion-yardage bands: **<5 · 5–7 · 8–10 · 11–15
+  · 16–20 · 21+** (10 buckets total)
 
 Operator classification rules (judgment calls the operator resolves, worth
 putting in an operator help sheet):
 
-- *Scramble* = called pass, QB forced to run, gained ≥ 0 yards. A QB run for a
-  loss behind the line is a *sack* by NFL convention; follow that.
-- Designed QB runs, RPOs kept by the QB, and end-arounds count as **run**.
-- Yardage is official gain/loss as the radio crew announces it.
+- **Sack vs. Scramble:** both cover a called pass where the QB is forced to
+  keep the ball rather than throw it. **Sack** = the QB loses yards;
+  **Scramble** = the QB gains yards (0/no gain counts as a scramble, not a
+  sack — a sack requires an actual loss). A QB run for a loss behind the
+  line of scrimmage is a sack by NFL convention regardless of whether it
+  started as a designed pass play.
+- Designed QB runs, RPOs kept by the QB pre-snap, and end-arounds count as
+  **run**, not scramble — scramble specifically means a called pass that
+  broke down.
+- **Completion-yardage bands apply only to completed passes** — total gain
+  including yards after the catch, official as the radio crew announces it.
+  Sacks and scrambles are their own buckets regardless of exact yardage;
+  they never also get sorted into a yardage band.
 
 Buckets live in a config document, not in code, so ranges can be tuned later
 without an app release (client renders whatever bucket list the game config
@@ -691,3 +701,216 @@ before onboarding contracted operators across multiple venues, this needs
 at minimum an admin-only callable Cloud Function (or small internal tool)
 to create a game and set/rotate its operator roster — see OPERATIONS.md §2
 for the full context.
+
+---
+
+## 12. Proposed: crowd-sourced snap/type/result reporting
+
+**Status: proposed, not built.** Everything in this section is a design
+decision made ahead of implementation, the same way §3.1's bucket list is
+flagged as a first pass — treat the parameters here as starting points
+pending real data, not final numbers. This section **extends**, rather than
+replaces, §1–§3: the operator role described there still exists; this adds a
+second path that can substitute for it under conditions defined in §12.6.
+
+### 12.1 Motivation and role split
+
+OPERATIONS.md's staffing model (3–4 trusted operators per game) is expensive
+to scale, especially for large or high-profile broadcasts. This proposal
+moves three specific operator responsibilities to a crowd-consensus
+mechanism, sourced from every player's own client, while the operator keeps
+everything else:
+
+| Stays with the operator | Moves to crowd consensus |
+|---|---|
+| Game setup and start | Snap timing (replaces the SNAP button's `snapAt`) |
+| Period markers (End Q1/Half/End Q3/End Game, OT) | Play type (run/pass) |
+| VOID / exception handling | Outcome bucket |
+
+Period markers are **deliberately out of scope** for crowd-sourcing here —
+they're rare, high-stakes state transitions (§3), exactly the kind of action
+DESIGN.md already treats as needing a confirm dialog and a trusted human,
+and there's no obvious efficiency gain to crowd-sourcing something that
+happens four or five times a game.
+
+### 12.2 Snap-burst detection
+
+Every client gets a SNAP button, live only while the current play is OPEN.
+Each press writes a server-timestamped signal (§12.7's `reports`
+subcollection, `phase: "snap"`). A real snap produces a tight cluster of
+presses in a short window, because everyone eligible is reacting to the same
+broadcast event; a Cloud Function watches new snap-phase writes and declares
+the crowd-snap moment — `snapAt` — the instant the press count within a
+trailing window (config: `snapBurstWindowSeconds`, `snapBurstMinReports`)
+first crosses threshold, provided the play is still OPEN. **The retroactive
+lock math in §2.1 is unchanged**: `cutoffAt = snapAt − lockWindowSeconds`
+still applies; only the *source* of `snapAt` changes, from one operator's tap
+to a detected burst.
+
+### 12.3 Type and result consensus
+
+After `snapAt`, a second reporting surface opens on every eligible client
+(§12.6 defines eligibility) — visually distinct from the now-locked wager
+picker, so a player can't confuse "my bet" with "what I'm watching happen."
+Reports are corrigible (a player can flip run→pass and back), same
+append-only pattern as wagers. Votes are tallied only when needed to check a
+finalize condition — **not via a live incrementing counter document**, which
+would recreate the hot-document write problem §5.3 already flagged for pool
+totals. Instead, each new report triggers a function that re-scans the
+latest-per-player reports for that phase and checks:
+
+- **Type vote** finalizes on whichever comes first: a stable supermajority
+  (config: `typeVoteStableShare`, e.g. 80%, held with no new reports shifting
+  it for a few seconds) or a timeout (config: `typeVoteTimeoutSeconds`,
+  e.g. 20s post-snap). The majority at that point becomes the official type.
+- **Result vote** finalizes the same way, over the finer bucket list, with a
+  longer timeout (config: `resultVoteTimeoutSeconds`, e.g. 30–45s — yardage
+  takes longer to read off a broadcast than run/pass does).
+
+Because these checks need to fire even if no *new* report ever arrives to
+trigger them (a vote can stall), a scheduled function (Cloud Scheduler,
+running every ~10s) sweeps currently-open type/result votes across active
+games and finalizes any that have timed out — the per-write trigger alone
+isn't sufficient.
+
+### 12.4 Reporting-accuracy ledger
+
+Runs twice per play — once against the type vote, once against the result
+vote — comparing each eligible reporter's latest report to the official
+outcome **and** to their own wager on that pool.
+
+**Type vote (run/pass):** agreement earns a small credit reward (config
+`reportingBonusCredits`, e.g. 3). Disagreement is penalized (lose that same
+amount) only if the reporter's own wager matches their bad report — an
+honest miss with no stake riding on it costs nothing.
+
+**Result vote** has the same agree/reward, disagree-only-if-self-serving
+shape, but is distance-aware: a report can be "close" to the official result
+without being a real miss, and closeness is never penalized even when it
+happens to match the reporter's wager.
+
+| Distance from the official result | Outcome |
+|---|---|
+| Exact match | reward (`reportingBonusCredits`) |
+| ≤2 positions apart on an ordinal ladder | no penalty, regardless of wager — normal misperception |
+| >2 positions apart on an ordinal ladder, **and matches the reporter's wager** | penalty |
+| >2 positions apart on an ordinal ladder, wager doesn't match | no penalty — honest wide miss |
+| Sack ↔ Scramble (the one forgiven categorical pair) | no penalty, regardless of wager |
+| Any other categorical mismatch | treated as "far" — same rule as >2 positions apart |
+
+"Ordinal ladder" means run's 7 bands (loss/0/1/2/3/4/5+) or pass's 6
+completion-yardage bands (<5/5–7/8–10/11–15/16–20/21+) — run buckets have no
+categorical one-offs, so only the first three rows ever apply there. Pass
+buckets add the two categorical rows: **Sack ↔ Scramble is the sole
+adjacency explicitly exempted** from penalty on a wager-matching
+disagreement (both are "QB forced to keep the ball," easily confused live,
+per §3.1). Every other pairing among {Incomplete, Intercepted, Sack,
+Scramble} — and any of those four against a completion-yardage band — is
+"far," following the same rule as a >2-position ordinal miss: penalized only
+if it matches the reporter's wager.
+
+This is encoded as `games/{gameId}.config.passBucketAdjacency`, a list of
+adjacent pairs (e.g. `[["sack", "scramble"]]`) — everything not listed is
+"far." This resolves what an earlier draft of this section left as an open
+task (a full distance table wasn't needed; the pass list turns out to have
+exactly one forgiven pair, not a graded scale).
+
+Settlement writes these as new ledger entries (`reason: "reporting_bonus" |
+"reporting_penalty"`), alongside the existing `settlement` entries, once the
+official type and result are both known.
+
+### 12.5 Data model additions
+
+```
+games/{gameId}/plays/{playId}/reports/{autoId}   // APPEND-ONLY, like wagers
+  playerUid, phase: snap | type | result, value
+  reportedAt: serverTimestamp          // rules-enforced == request.time
+
+games/{gameId}/plays/{playId}
+  + typeOfficial, resultOfficial       // set by the finalize functions
+  + reportingFlag?: { reason, marginAtFinalize, ... }   // §12.6 audit trail
+
+games/{gameId}.config
+  + snapBurstWindowSeconds, snapBurstMinReports
+  + typeVoteStableShare, typeVoteTimeoutSeconds, resultVoteTimeoutSeconds
+  + reportQuorumMin, reportMarginAutoTrust, reportMarginSuspicious
+  + reportingBonusCredits
+  + passBucketAdjacency                // e.g. [["sack","scramble"]] — §12.4
+  + stakeConcentrationCapFraction
+```
+
+New Cloud Functions: a report-write trigger (dispatches on `phase`), a
+scheduled timeout sweep (§12.3), and a reporting-accuracy settlement step
+that runs alongside the existing `settlePlayHandler`.
+
+### 12.6 Sybil resistance: quorum-gated hybrid (decided)
+
+Anonymous Firebase Auth plus a free grubstake makes a "voter" free to create
+— any Sybil-resistance built on raw account count is weak by construction.
+Rather than treat this as solvable outright, the design leans on raising the
+cost of a fake voter, requiring a comfortable margin instead of a bare
+majority before trusting the crowd unsupervised, and catching what slips
+through with detection plus a human escalation path.
+
+**Eligibility to report on a pool** — all three required:
+1. An active stake > 0 on *that specific pool*, *that specific play* (ties
+   voting rights to skin in the game — the same principle the reward/penalty
+   asymmetry in §12.4 already relies on).
+2. A Google-linked account, not anonymous.
+3. The account was linked before the game's scheduled start (blocks
+   same-day mass signup targeted at one game).
+
+**Auto-trust the crowd result, no operator involved, when:**
+- `reportQuorumMin` distinct eligible reporters voted on that pool
+  (starting point: 15), **and**
+- the majority share is ≥ `reportMarginAutoTrust` (starting point: 65% — not
+  a bare majority; a thin win is exactly what an adversary can most easily
+  manufacture, and exactly the case where §12.4's ledger backfires, since
+  colluders who *are* the majority reward each other and penalize honest
+  dissenters).
+
+**Below quorum or margin:** falls back per-game, not per-emergency. If the
+game has an assigned operator, they enter the result manually — today's
+model, unchanged. If not, and quorum isn't met within a timeout, VOID and
+refund that play (existing mechanism) — a game without an operator plays in
+a degraded mode (occasional voided plays) rather than requiring a standing
+operator to exist at all.
+
+**Non-blocking fraud detection above quorum.** Settlement doesn't wait on
+this, but flags a play for after-the-fact review (`reportingFlag` on the
+play doc, feeding a moderation queue) when: margin lands in the
+`reportMarginSuspicious` band (65–75% — technically cleared but thin), the
+winning side's stake is unusually concentrated in a few large wagers, or a
+disproportionate share of the decisive margin came from recently-linked
+accounts. A small on-call moderation pool — not per-game live operators, a
+handful of people triaging exception queues across many concurrent games —
+reviews flagged plays and can reverse via the existing UNDO path. The
+existing anti-cheat rule that an operator can't hold player stakes in a game
+they oversee (§8) should extend to this moderation pool for whatever games
+they review.
+
+**Independent guardrail:** cap any single wager at `stakeConcentrationCapFraction`
+of its pool's opposing stakes (starting point: 25%), bounding the maximum
+payoff of a successful manipulation regardless of how the vote was won. This
+is arguably worth adding to the existing operator-driven model too, not just
+this proposal.
+
+**What this buys, operationally:** large, well-attended broadcast games —
+where OPERATIONS.md's staffing problem is worst — get full crowd automation.
+Small friend-group games keep today's trusted-operator model by default,
+which costs nothing since a host is trivially available there anyway.
+
+### 12.7 Open questions / what needs real data before shipping
+
+- All numeric parameters in §12.6/§12.3 (quorum size, margins, burst/vote
+  timeouts, stake cap) are starting guesses — treat the eventual live dry
+  run (§11.4) as needing to calibrate *these* too, alongside the lock window
+  and bucket list it already exists to inform.
+- ~~The pass-bucket distance table (§12.4) isn't defined yet.~~ Resolved:
+  Sack↔Scramble is the sole adjacency; everything else is "far" (§12.4).
+- ~~Whether "exactly 2 bands off" should be penalized.~~ Resolved: ≤2 is
+  never penalized, >2 is penalized only if it matches the reporter's wager
+  (§12.4).
+- This is a materially sized build (new subcollection, several new Cloud
+  Functions, new player-facing reporting UI) — scope it as its own phase in
+  §9, not a small patch, if and when it's greenlit for implementation.
