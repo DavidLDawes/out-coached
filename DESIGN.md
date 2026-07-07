@@ -713,48 +713,102 @@ for the full context.
 
 ---
 
-## 12. Proposed: crowd-sourced snap/type/result reporting
+## 12. Proposed: crowd-run games
 
 **Status: proposed, not built.** Everything in this section is a design
 decision made ahead of implementation, the same way §3.1's bucket list is
 flagged as a first pass — treat the parameters here as starting points
 pending real data, not final numbers. This section **extends**, rather than
-replaces, §1–§3: the operator role described there still exists; this adds a
-second path that can substitute for it under conditions defined in §12.6.
+replaces, §1–§3: the live, per-play operator role described there still
+exists and remains the default for small/under-quorum games (§12.6); this
+adds a second path, sourced entirely from players' own clients, that can
+substitute for it — snap timing and play/result reporting (§12.2–§12.4),
+kickoff and every period transition (§12.2, §12.9), even a "Commercial"/
+"Game" ad-display toggle (§12.8) — for games large enough to trust the
+crowd. Taken together, a game meeting that bar needs no live human at all,
+only someone who scheduled it in advance (§12.10) and a small async pool
+who can be paged if something stalls or looks wrong (§12.6, §12.9).
 
 ### 12.1 Motivation and role split
 
 OPERATIONS.md's staffing model (3–4 trusted operators per game) is expensive
 to scale, especially for large or high-profile broadcasts. This proposal
-moves three specific operator responsibilities to a crowd-consensus
-mechanism, sourced from every player's own client, while the operator keeps
-everything else:
+moves essentially all *live* operator responsibility to a crowd-consensus
+mechanism sourced from every player's own client — kickoff, quarter/half/
+overtime transitions, and game end included, not just snap timing and
+play/result reporting:
 
-| Stays with the operator | Moves to crowd consensus |
+| Stays with a human | Moves to crowd consensus |
 |---|---|
-| Game setup and start | Snap timing (replaces the SNAP button's `snapAt`) |
-| Period markers (End Q1/Half/End Q3/End Game, OT) | Play type (run/pass) |
-| VOID / exception handling | Outcome bucket |
+| Scheduling the game ahead of time (§12.10) | Kickoff, and every period transition (End Q1, Half, End Q3, End Game, start/end of each OT — §12.2) |
+| Async review of flagged/stalled events (§12.6, §12.9) — not a live presence | Snap timing (§12.2) |
+| VOID/UNDO when something's actually wrong (now invoked by the moderation pool, not a live operator — §12.9) | Play type and outcome bucket (§12.3) |
 
-Period markers are **deliberately out of scope** for crowd-sourcing here —
-they're rare, high-stakes state transitions (§3), exactly the kind of action
-DESIGN.md already treats as needing a confirm dialog and a trusted human,
-and there's no obvious efficiency gain to crowd-sourcing something that
-happens four or five times a game.
+The live, per-play operator role this proposal originally kept (§12.1's
+first draft) turns out not to be load-bearing once kickoff and period
+markers move too: **a fully crowd-run game needs no live human at all**,
+only someone who scheduled it in advance and a small async pool who can be
+paged if something stalls or looks wrong. Small/under-quorum games still
+fall back to a live operator for everything (§12.6) — this section just
+stops assuming a live operator is available at all for the games where the
+crowd is large enough to trust.
 
-### 12.2 Snap-burst detection
+### 12.2 Moment-signal burst detection (snap, kickoff, and period markers)
 
-Every client gets a SNAP button, live only while the current play is OPEN.
-Each press writes a server-timestamped signal (§12.7's `reports`
-subcollection, `phase: "snap"`). A real snap produces a tight cluster of
-presses in a short window, because everyone eligible is reacting to the same
-broadcast event; a Cloud Function watches new snap-phase writes and declares
-the crowd-snap moment — `snapAt` — the instant the press count within a
-trailing window (config: `snapBurstWindowSeconds`, `snapBurstMinReports`)
-first crosses threshold, provided the play is still OPEN. **The retroactive
-lock math in §2.1 is unchanged**: `cutoffAt = snapAt − lockWindowSeconds`
-still applies; only the *source* of `snapAt` changes, from one operator's tap
-to a detected burst.
+Snap timing, kickoff, and every period transition are the same *kind* of
+thing: a rare, essentially unambiguous moment that a large crowd all notices
+within a couple of seconds of each other, because everyone's reacting to the
+same broadcast event. All of them reuse one mechanism, generalized from the
+original snap-only design:
+
+Every client gets a button for whatever moment-signal is currently valid
+(state-gated — see below). Each press writes a server-timestamped signal to
+`games/{gameId}/momentSignals/{autoId}` (`playerUid`, `momentType`,
+`signaledAt`). A Cloud Function watches new writes and declares the crowd
+moment the instant the press count within a trailing window first crosses
+threshold — the same burst-detection shape as the original snap design, now
+parameterized per `momentType`:
+
+- **`snap`** — unchanged from the original design: fires only while the
+  current play is OPEN, and produces `snapAt`. **The retroactive lock math
+  in §2.1 is unchanged**: `cutoffAt = snapAt − lockWindowSeconds` still
+  applies; only the *source* of `snapAt` changed, from one operator's tap to
+  a detected burst.
+- **`kickoff`** — fires only while `games/{gameId}.status == "scheduled"`
+  and the join window is open (§12.10); flips status to `live`, opens the
+  first play. Low stakes if it fires a little early or late: no play can
+  settle until its own `snap` burst fires independently, so a premature
+  kickoff signal just opens the lobby's wagering UI slightly ahead of the
+  real game, not a real play.
+- **`end_q1`, `end_q3`** — fire only while `period` is `"Q1"`/`"Q3"`
+  respectively; advance `period`, trigger the interstitial break
+  (`BreakInterstitialGate`, §10.1).
+- **`half`** — fires only while `period == "Q2"`; sets `games/{gameId}.status
+  = "halftime"` and advances `period`.
+- **`start_ot`** — fires only while `period == "Q4"` (or the prior OT
+  period, for a second/third overtime); a **separate, independently
+  burst-detected signal** from `end_game` below, not a vote between two
+  options — in practice only whichever one actually happened gets any taps,
+  since the crowd can plainly see whether the broadcast goes to a coin toss
+  or a trophy presentation.
+- **`end_game`** — fires only while `period` is `"Q4"` or an OT period;
+  finalizes the game. **This one gets extra protection — see §12.9.**
+
+**Every signal type is state-gated**: a `momentType` only counts toward its
+own burst while the game is in the specific preceding state that signal is
+valid for. This closes off a whole class of nonsense injection for free
+(nobody can manufacture an `end_game` burst during Q1) the same way `snap`
+already only counts while a play is OPEN.
+
+**Quorum differs by consequence, not by mechanism.** `snap`, kickoff, and the
+routine period markers (`end_q1`, `end_q3`, `half`) can use a *lower*
+quorum/threshold than type/result voting (§12.6) — a slightly early or late
+period marker costs almost nothing, unlike a wrong settlement. `start_ot` and
+especially `end_game` are the exception (§12.9). If even a lenient quorum
+never crosses threshold (a real transition the crowd is too sparse or slow to
+signal), the fallback is the async moderation pool manually confirming it —
+not a live operator, since under this proposal one may not exist for this
+game at all.
 
 ### 12.3 Type and result consensus
 
@@ -831,6 +885,12 @@ official type and result are both known.
 ### 12.5 Data model additions
 
 ```
+games/{gameId}/momentSignals/{autoId}            // APPEND-ONLY — §12.2
+  playerUid, momentType: kickoff | end_q1 | half | end_q3
+                        | start_ot | end_ot | end_game | commercial_enter
+                        | commercial_exit
+  signaledAt: serverTimestamp          // rules-enforced == request.time
+
 games/{gameId}/plays/{playId}/reports/{autoId}   // APPEND-ONLY, like wagers
   playerUid, phase: snap | type | result, value
   reportedAt: serverTimestamp          // rules-enforced == request.time
@@ -839,8 +899,16 @@ games/{gameId}/plays/{playId}
   + typeOfficial, resultOfficial       // set by the finalize functions
   + reportingFlag?: { reason, marginAtFinalize, ... }   // §12.6 audit trail
 
+games/{gameId}
+  + scheduledStartAt                   // §12.10, set at game creation
+  + endGameHoldUntil?, endGameFlag?     // §12.9 grace-period state
+  + adMode: game | commercial           // §12.8
+
 games/{gameId}.config
   + snapBurstWindowSeconds, snapBurstMinReports
+  + momentBurstMinReports               // §12.2 — lower bar than snap/type/result
+  + endGameGraceSeconds                 // §12.9, starting guess 120s
+  + joinWindowSeconds                   // §12.10, starting guess 300s (5 min)
   + typeVoteStableShare, typeVoteTimeoutSeconds, resultVoteTimeoutSeconds
   + reportQuorumMin, reportMarginAutoTrust, reportMarginSuspicious
   + reportingBonusCredits
@@ -923,6 +991,18 @@ which costs nothing since a host is trivially available there anyway.
 - This is a materially sized build (new subcollection, several new Cloud
   Functions, new player-facing reporting UI) — scope it as its own phase in
   §9, not a small patch, if and when it's greenlit for implementation.
+- `momentBurstMinReports` (§12.2), `endGameGraceSeconds` (§12.9), and
+  `joinWindowSeconds` (§12.10) are all new starting guesses, same caveat as
+  above — the live dry run needs to inform these too, and specifically
+  needs to observe how sparse/slow the crowd's marking of *rare* events
+  (kickoff, half, end of game) is relative to the much more frequent `snap`
+  signal, since a threshold tuned against snap behavior won't automatically
+  be right for something that happens four or five times a game.
+- Whether a fully crowd-run game (no live operator at all, §12.1) needs its
+  own minimum-quorum floor to even be *offered* as a mode — distinct from
+  the per-signal quorum in §12.6 — so that a game nobody expected to be
+  large doesn't end up crowd-run with too few players to ever cross any
+  threshold at all.
 
 ### 12.8 Commercial/Game ad mode (extends §10.1)
 
@@ -938,12 +1018,12 @@ period-marker interstitials alone miss (§10.1).
   code). Tapping **Game** dismisses back to the live game view immediately,
   for that player alone, unconditionally.
 - Once enough distinct taps of one kind cross a threshold within a rolling
-  window (a new `games/{gameId}/commercialSignals/{autoId}` collection —
-  `playerUid`, `action: enter | exit`, `signaledAt: serverTimestamp` — watched
-  the same way SNAP reports are), a function flips
-  `games/{gameId}.adMode: "game" | "commercial"`. Every client already
-  listens to the game doc, so this needs no new listener, just a reaction to
-  the field flip.
+  window (`commercial_enter`/`commercial_exit` in the same
+  `games/{gameId}/momentSignals` collection §12.2 uses for kickoff and
+  period markers — this is the same mechanism, not a separate one), a
+  function flips `games/{gameId}.adMode: "game" | "commercial"`. Every
+  client already listens to the game doc, so this needs no new listener,
+  just a reaction to the field flip.
 - Within one confirmed commercial-mode session, the app can chain a small,
   capped number of additional preloaded interstitials (product judgment
   call — start with 1, consider up to 2–3) rather than reusing the
@@ -987,3 +1067,58 @@ content classification treats wagering-adjacent mechanics as
 gambling-adjacent (which can restrict eligible advertiser demand even though
 this is legally credits-only, not real-money gambling — CLAUDE.md's own
 distinction). Treat these figures as planning inputs, not a commitment.
+
+### 12.9 Irreversible markers: grace period + moderation review
+
+`end_game` (and, to a lesser degree, `start_ot`) are different from the
+routine period markers in one important way: **finalizing a game publishes
+the leaderboard and freezes it (§3, §8)**, which is much harder to walk back
+than a slightly-early `end_q1`. Under the original design this was exactly
+why period markers stayed with a trusted live operator; under a fully
+crowd-run game there is no live operator to catch a premature or
+malicious-looking `end_game` burst before it does damage.
+
+Mitigation: `end_game` (and `start_ot`) don't finalize immediately on burst
+detection. They enter a short **grace/hold period** (config
+`endGameGraceSeconds`, starting guess: 120s) during which:
+
+- The moderation pool from §12.6 gets an async notification (not a live
+  page — these are rare, once or twice a game) and can cancel the
+  transition the same way UNDO already reverses a bad settlement.
+- The transition becomes permanent automatically once the grace period
+  elapses without a cancellation — this is what actually replaces the
+  "confirm dialog and a trusted human" the original design leaned on for
+  these markers: a short delay and an async human backstop, instead of a
+  human in the loop at the moment of the click.
+
+**VOID/UNDO authority moves with the power, not the label.** Since the
+scheduling operator (§12.10) has no live presence in this model, VOID and
+UNDO are invoked by whoever's on the moderation pool reviewing a flagged
+play or a grace-period hold — not by `operatorUids`. The anti-cheat rule in
+§8 (an operator can't hold player stakes in a game they have override power
+over) should follow accordingly: it's the moderation pool's conflict of
+interest to manage per game they review, not the scheduling operator's, who
+by this point has no live power left to abuse.
+
+### 12.10 Scheduled games and the join window
+
+The operator's remaining job, once kickoff and period markers move to the
+crowd (§12.2), is purely administrative and happens well before the
+broadcast: create the game, set its config (buckets, lock window, grubstake
+— §6), and set `scheduledStartAt`. Players can join starting
+`scheduledStartAt − joinWindowSeconds` (config, starting guess: 5 minutes) —
+creating a player doc, getting their grubstake, seeing who else has joined —
+but nothing wagerable exists yet.
+
+**The scheduled time is a join-window gate, not the actual kickoff.** Real
+broadcasts don't start exactly on schedule (pre-game ceremonies, weather,
+network overruns), so `kickoff` stays crowd-detected (§12.2) rather than
+firing automatically at `scheduledStartAt` — consistent with this whole
+design's underlying principle (§2) of trusting what's actually observed to
+happen over what was scheduled to happen.
+
+This is what makes §11.7's previously-flagged gap load-bearing rather than
+just an inconvenience: **a game literally cannot exist for players to join
+under this model without the game-creation/scheduling tool that gap
+describes.** Closing §11.7 stops being a nice-to-have the moment any game
+is meant to run without a live operator.
