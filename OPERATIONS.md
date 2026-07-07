@@ -1,14 +1,32 @@
 # Out-Coached — Operations Plan (preliminary)
 
-How to staff, train, and run **operators** — the trusted humans who drive
-each game by signaling snaps and entering results (DESIGN.md §1, §7.2) — at
-scale, across multiple local markets, with redundancy. This is a first draft
-for discussion, not a committed plan; it will need revision once preseason
+How to staff, train, and run the humans behind a game — at scale, across
+multiple local markets, with redundancy. This is a first draft for
+discussion, not a committed plan; it will need revision once preseason
 trials produce real data.
+
+**As of DESIGN.md §12 (proposed, not built), there are two humans-in-the-loop
+models, not one**, and this plan now needs to cover both:
+
+- **Live-operator games** (§1–§5 below) — the original model. A small,
+  per-game team of trusted humans runs the whole game live: SNAP, result
+  entry, period markers. This stays the default for any game too small to
+  meet §12.6's quorum.
+- **Crowd-run games** (§1a, §5a below) — DESIGN.md §12's proposed model for
+  games large enough to trust the crowd. No live per-game staff at all: just
+  someone who scheduled the game ahead of time (§12.10), and a small, shared
+  **moderation pool** who review flagged or stalled events across *many*
+  concurrent games asynchronously, not one game each.
+
+Most of the domestic-market staffing plan (§3, §4, §5) is still written
+around live operators, since that's the only mode that exists today and the
+one the near-term dry run (§11.4) will actually exercise. The crowd-run
+model changes the *shape* of the staffing problem enough that it gets its
+own sections rather than a footnote.
 
 ---
 
-## 1. Why redundancy is required, and what it costs to support
+## 1. Why redundancy is required, and what it costs to support (live-operator games)
 
 One operator per game is a single point of failure: a dropped connection, a
 dead phone, or someone getting sick stops the game for every player mid-play.
@@ -46,11 +64,70 @@ take out the whole redundancy plan at once.
 
 ---
 
+## 1a. The moderation pool (crowd-run games)
+
+Under DESIGN.md §12, a crowd-run game needs no live per-game staff at all —
+kickoff, every period transition, snap timing, and play/result reporting all
+come from the players themselves. What replaces the live-operator team isn't
+a smaller version of the same job; it's a **different job**, shared across
+many games at once:
+
+- **Fast tier — `end_game`/`start_ot` grace-period holds (§12.9).** These
+  are rare (once or twice per game) and, importantly, **fail safe**: if
+  nobody reviews a hold within `endGameGraceSeconds` (~120s starting guess),
+  it just finalizes and the crowd's call stands — there's no game left
+  stuck waiting on a human. This means the moderation pool doesn't need
+  guaranteed 100% live coverage of every game's ending; it needs enough
+  people spot-checking a dashboard that a genuinely bad hold has a
+  reasonable chance of getting caught, not a certainty. A small rotation
+  (think low single digits, not one person per game) can plausibly cover a
+  busy Sunday's worth of concurrent endings this way.
+- **Slow tier — flagged-play review (§12.6).** Plays with a thin
+  auto-trust margin, unusual stake concentration, or a suspicious
+  concentration of recently-linked accounts get queued for after-the-fact
+  review, with no clock running — this is genuinely async, reviewable in a
+  daily or weekly batch, using VOID/UNDO if something real turns up.
+  **Caveat inherited from CLAUDE.md/DESIGN.md §3: UNDO only reverses the
+  *most recently settled* play** — a flagged play discovered days later,
+  after several more plays have settled on top of it, isn't cleanly
+  reversible through the existing UI mechanism. Batch review needs either a
+  tighter review cadence (daily, not weekly) or a broader manual/admin
+  correction path than UNDO currently provides — flagging this as a real
+  gap, not solved by this plan.
+
+**This is the actual staffing win DESIGN.md §12 is for.** A handful of
+moderation-pool people, reviewing dashboards rather than listening to
+broadcasts, can plausibly cover far more simultaneous games than the
+3–4-operators-per-game model ever could — that ratio is the whole point of
+building the crowd-run mode, not just an incidental cost saving.
+
+**Trust bar is at least as high as operators, arguably higher.** Moderators
+retain VOID/UNDO authority and the power to cancel an `end_game`/`start_ot`
+hold (DESIGN.md §12.9) — the anti-cheat conflict-of-interest rule (§8: can't
+hold stakes in a game you have override power over) now attaches to
+whichever games a given moderator reviews, not to `operatorUids`. Vet
+accordingly.
+
+**Different skill profile than a live operator.** A live operator needs to
+know football and tolerate the tedium of a full broadcast. A moderator is
+reading margin percentages and stake-concentration numbers off a dashboard —
+football knowledge helps but isn't required the way it is for a live
+operator. **Recommendation: start by cross-training a subset of your most
+experienced, already-vetted live operators onto the moderation pool**, since
+they already understand the rules and are already trusted, rather than
+standing up an entirely separate hiring pipeline before the crowd-run model
+has any real usage to justify it. Broaden recruiting for the pool
+independently, later, once it's proven out.
+
+---
+
 ## 2. Engineering gaps to close before this scales past one-off manual setup
 
 These aren't in the current build order (DESIGN.md §9) because nobody needed
 them yet with a single self-operated game. They become blocking once you're
-provisioning games and rosters across multiple venues on a recurring basis:
+provisioning games and rosters across multiple venues on a recurring basis —
+and, per DESIGN.md §12.10, some of them stop being optional the moment any
+game is meant to run crowd-only:
 
 1. **No game/operator provisioning tool exists.** Today, creating a game and
    populating `operatorUids` happens only via a dev-only seed script
@@ -59,25 +136,34 @@ provisioning games and rosters across multiple venues on a recurring basis:
    `operatorUids` against client writes (`firestore.rules` — a game doc
    update can't change its own `operatorUids`), which is correct for
    security but means there is currently **no way for a non-developer to
-   add or rotate operators for an upcoming game.** Before onboarding
-   contracted staff, this needs at minimum an admin-only callable Cloud
-   Function (or a small internal tool) to create a game and set/rotate its
-   operator roster.
+   add or rotate operators for an upcoming game.** DESIGN.md §12.10 makes
+   this **load-bearing, not just inconvenient**: a crowd-run game literally
+   cannot exist for players to join without a tool to schedule it
+   (`scheduledStartAt`, config, join window) ahead of time.
 2. **No crash/error visibility.** DESIGN.md §5.1 anticipated Crashlytics for
    the play-testing phase; it isn't wired in yet. With operators spread
    across cities, "the app crashed" and "nobody snapped because the play
    never happened" look identical from the player side. This needs to exist
    before trusting redundancy to catch real failures rather than just
    theoretical ones.
-3. **No backup-handoff protocol or signal.** The app doesn't know who the
-   "active" operator is among the 3–4 assigned — that's a human
-   coordination problem today (see §5). At minimum, worth a lightweight
-   in-app indicator of which assigned operators are currently viewing the
-   operator screen, so a backup can tell at a glance whether the primary is
-   still there.
-4. **Operator help sheet doesn't exist yet as a document**, only as a note
+3. **No backup-handoff protocol or signal** (live-operator games). The app
+   doesn't know who the "active" operator is among the 3–4 assigned — that's
+   a human coordination problem today (see §5). At minimum, worth a
+   lightweight in-app indicator of which assigned operators are currently
+   viewing the operator screen, so a backup can tell at a glance whether the
+   primary is still there.
+4. **No moderation-pool tooling** (crowd-run games, new). DESIGN.md §12.6's
+   flagged-play queue and §12.9's grace-period holds both assume someone
+   gets notified and has somewhere to review them — neither the
+   notification path nor a review dashboard exists yet. This is the crowd-run
+   equivalent of gap #3 above, and blocks §1a the same way #1 blocks live
+   staffing at scale.
+5. **Operator help sheet doesn't exist yet as a document**, only as a note
    in DESIGN.md §3.1 (scramble/sack/run-vs-pass judgment calls). This is a
-   training deliverable, not code — see §6.
+   training deliverable, not code — see §6. A parallel **moderator
+   quick-reference** (how to read the §12.6 flags, when to cancel a §12.9
+   hold, how VOID/UNDO's "most recent play only" limit constrains batch
+   review) is a second, related deliverable.
 
 None of these are large, but they're real gaps, not staffing/process
 questions — flagging them separately so they don't get lost inside the
@@ -85,7 +171,7 @@ staffing plan below.
 
 ---
 
-## 3. Staffing approach
+## 3. Staffing approach (live-operator games)
 
 **Model: part-time local contractors, not employees.** Per-game or
 per-season agreements, likely 1099/independent-contractor in the US. Exact
@@ -119,6 +205,11 @@ reliability bonus/retention incentive for a full season of no-shows. Backups
 who never have to step in are not wasted spend; they're the redundancy
 being paid for.
 
+**The moderation pool (§1a) is staffed differently — see §1a directly** for
+sourcing (cross-train existing operators first), vetting (same bar or
+higher), and why it isn't priced the same way (shared across many games,
+not per-game).
+
 ---
 
 ## 4. Training plan
@@ -138,6 +229,16 @@ being paid for.
    is alerted — see §5).
 4. Feed backups into the same practice loop as new hires so the training
    pipeline is continuous, not a one-time preseason event.
+5. **Moderator training (crowd-run games, new):** how to read DESIGN.md
+   §12.6's flag reasons (thin margin, stake concentration, new-account
+   concentration) without needing to have watched the broadcast; when to
+   cancel a §12.9 `end_game`/`start_ot` hold versus letting it finalize;
+   the practical limits of UNDO (§1a) and when a flagged play needs
+   escalation beyond what the moderator tooling can do alone. Since this
+   role doesn't require football expertise, its practice sessions can be
+   built around *synthetic* flagged scenarios (a fabricated thin-margin
+   case, a fabricated stake-concentration case) rather than needing a real
+   recorded broadcast the way operator training does.
 
 ---
 
@@ -161,6 +262,15 @@ being paid for.
   the goal is operational confidence, not real leaderboard integrity yet.
 - Close the engineering gaps in §2 during this phase — they're needed
   before Phase B's roster count makes manual provisioning painful.
+- **Run the crowd-run signals in shadow mode alongside the live operator,
+  if the trial audience is large enough** (DESIGN.md §12.2's moment-signal
+  burst threshold is deliberately lower than a full quorum — a few dozen
+  engaged testers may be enough to exercise kickoff/period-marker
+  detection, even if too few to trust type/result consensus). Record what
+  the crowd *would* have decided without letting it settle anything yet;
+  compare against what the live operator actually entered. This is the
+  cheapest possible way to start validating §12 before ever trusting it
+  with real settlement.
 
 **Phase B — Regular season (solidify per-venue rosters):**
 - Convert the trial pool into a standing roster per venue/team, with
@@ -173,6 +283,17 @@ being paid for.
   reliability data (no-shows, VOID/UNDO frequency, connection drops) should
   drive both roster adjustments and further training material.
 
+**Phase C — Crowd-run pilot (new, gated on Phase A/B data and DESIGN.md §12
+being greenlit for implementation):**
+- Once shadow-mode data from Phase A shows the crowd's kickoff/period-marker
+  calls reliably match what a live operator would have entered, promote a
+  handful of genuinely large games (where quorum is realistically met) to
+  live crowd-run status, with a live operator or the moderation pool
+  watching as a safety net rather than driving the game directly.
+- Stand up the moderation pool (§1a) with cross-trained operators first;
+  measure how many concurrent crowd-run games a small pool can actually
+  cover before deciding whether — and how much — to grow it separately.
+
 ---
 
 ## 6. Hyper-remote / international games
@@ -180,7 +301,11 @@ being paid for.
 Games played far from any local operator pool (long-haul road games,
 international broadcasts) are a distinct category with worse latency
 characteristics than the domestic home-radio case DESIGN.md was designed
-around. Three options, in order of recommended preference:
+around. The calculus here is now split by whether the game is a live-operator
+game or a candidate for crowd-run (§1a):
+
+**For a live-operator game, three options, in order of recommended
+preference:**
 
 **Option 1 — Skip.** Don't run these games at all in early phases. Simplest,
 zero incremental cost, but breaks continuity for engaged players who expect
@@ -209,11 +334,29 @@ separate handling from the domestic 1099 model in §3), and it likely only
 makes sense for a handful of highest-value games rather than as a standing
 solution.
 
-**Recommendation:** default to Option 1 (skip) until domestic operations are
-solid, then experiment with Option 2 for a couple of games using a
-deliberately widened lock window before ever spending on Option 3. Reserve
-Option 3 for a specific high-profile game where the cost is justified, not as
-a general policy.
+**Option 4 — Crowd-run, if the game clears quorum (new).** International and
+marquee neutral-site games often draw *larger*, not smaller, audiences than
+an ordinary domestic game — which is exactly the condition DESIGN.md §12.6
+needs to trust the crowd. Under this option, there's no "local operator"
+question at all: every player reports from whatever feed *they* personally
+have, and the burst-detection mechanism doesn't assume a single shared feed
+the way a lone operator does. The realistic cost is a **wider lock window**
+than a domestic game, similar in spirit to Option 2 — a global audience's
+feeds vary in delay more than one operator's single feed does, so the crowd
+burst is naturally messier and needs more margin. This sidesteps the
+travel/sourcing cost of Option 3 entirely and gives better fairness than
+Option 2's single-remote-operator compromise, **provided the audience is
+actually large enough** — for a small-audience remote game, none of this
+applies and Options 1–3 are the real choice.
+
+**Recommendation:** default to Option 1 (skip) for small-audience remote
+games until domestic operations are solid. For large-audience international
+games, once Phase C (§5) has validated crowd-run games domestically, Option 4
+is likely the better fit than Option 2 or 3 — it turns the "who do we send"
+problem into a lock-window tuning problem instead. Reserve Option 3 (in-market
+contractor) for a specific high-profile, smaller-audience game where the cost
+is justified and neither crowd-run nor a widened remote lock window is
+acceptable.
 
 ---
 
@@ -222,9 +365,19 @@ a general policy.
 - Which venue/market is the actual Phase A pilot — confirmed Denver, or also
   considering others in parallel?
 - Contractor structure and pay rates — needs real numbers and (per §3) legal
-  review before anyone is engaged.
+  review before anyone is engaged, for both live operators and the
+  moderation pool.
 - How VOID/UNDO frequency and no-show data get reviewed and by whom — this
   plan assumes someone owns that feedback loop, but doesn't name who.
 - Priority of the §2 engineering gaps relative to the Play Store launch work
   already in flight (README.md's Status section) — provisioning tooling and
-  crash visibility arguably need to land *before* Phase A, not after.
+  crash visibility arguably need to land *before* Phase A, not after, and
+  moderation-pool tooling needs to land before Phase C.
+- **Moderation pool sizing (new):** how many concurrent crowd-run games can
+  a small pool realistically cover, and at what point does spot-checking
+  coverage become too thin to be worth calling oversight at all? This can
+  only really be answered with Phase C data, not guessed at here.
+- **UNDO's "most recent play only" limit (new, §1a):** batch review of
+  older flagged plays needs either a much tighter review cadence than
+  "weekly," or a broader manual/admin correction path that doesn't exist
+  yet — worth deciding which before Phase C, not during it.
