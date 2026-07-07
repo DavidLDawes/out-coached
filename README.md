@@ -6,7 +6,8 @@ happens — and wager play-credits against everyone else playing along.
 
 Full design and rationale: **[DESIGN.md](DESIGN.md)**. Staffing and running
 real-world game operators (redundancy, training, remote/international games):
-**[OPERATIONS.md](OPERATIONS.md)**.
+**[OPERATIONS.md](OPERATIONS.md)**. Implementation plan for crowd-run games
+(DESIGN.md §12): **[PLAN.md](PLAN.md)**.
 
 ## How a play works
 
