@@ -691,3 +691,199 @@ before onboarding contracted operators across multiple venues, this needs
 at minimum an admin-only callable Cloud Function (or small internal tool)
 to create a game and set/rotate its operator roster — see OPERATIONS.md §2
 for the full context.
+
+---
+
+## 12. Proposed: crowd-sourced snap/type/result reporting
+
+**Status: proposed, not built.** Everything in this section is a design
+decision made ahead of implementation, the same way §3.1's bucket list is
+flagged as a first pass — treat the parameters here as starting points
+pending real data, not final numbers. This section **extends**, rather than
+replaces, §1–§3: the operator role described there still exists; this adds a
+second path that can substitute for it under conditions defined in §12.6.
+
+### 12.1 Motivation and role split
+
+OPERATIONS.md's staffing model (3–4 trusted operators per game) is expensive
+to scale, especially for large or high-profile broadcasts. This proposal
+moves three specific operator responsibilities to a crowd-consensus
+mechanism, sourced from every player's own client, while the operator keeps
+everything else:
+
+| Stays with the operator | Moves to crowd consensus |
+|---|---|
+| Game setup and start | Snap timing (replaces the SNAP button's `snapAt`) |
+| Period markers (End Q1/Half/End Q3/End Game, OT) | Play type (run/pass) |
+| VOID / exception handling | Outcome bucket |
+
+Period markers are **deliberately out of scope** for crowd-sourcing here —
+they're rare, high-stakes state transitions (§3), exactly the kind of action
+DESIGN.md already treats as needing a confirm dialog and a trusted human,
+and there's no obvious efficiency gain to crowd-sourcing something that
+happens four or five times a game.
+
+### 12.2 Snap-burst detection
+
+Every client gets a SNAP button, live only while the current play is OPEN.
+Each press writes a server-timestamped signal (§12.7's `reports`
+subcollection, `phase: "snap"`). A real snap produces a tight cluster of
+presses in a short window, because everyone eligible is reacting to the same
+broadcast event; a Cloud Function watches new snap-phase writes and declares
+the crowd-snap moment — `snapAt` — the instant the press count within a
+trailing window (config: `snapBurstWindowSeconds`, `snapBurstMinReports`)
+first crosses threshold, provided the play is still OPEN. **The retroactive
+lock math in §2.1 is unchanged**: `cutoffAt = snapAt − lockWindowSeconds`
+still applies; only the *source* of `snapAt` changes, from one operator's tap
+to a detected burst.
+
+### 12.3 Type and result consensus
+
+After `snapAt`, a second reporting surface opens on every eligible client
+(§12.6 defines eligibility) — visually distinct from the now-locked wager
+picker, so a player can't confuse "my bet" with "what I'm watching happen."
+Reports are corrigible (a player can flip run→pass and back), same
+append-only pattern as wagers. Votes are tallied only when needed to check a
+finalize condition — **not via a live incrementing counter document**, which
+would recreate the hot-document write problem §5.3 already flagged for pool
+totals. Instead, each new report triggers a function that re-scans the
+latest-per-player reports for that phase and checks:
+
+- **Type vote** finalizes on whichever comes first: a stable supermajority
+  (config: `typeVoteStableShare`, e.g. 80%, held with no new reports shifting
+  it for a few seconds) or a timeout (config: `typeVoteTimeoutSeconds`,
+  e.g. 20s post-snap). The majority at that point becomes the official type.
+- **Result vote** finalizes the same way, over the finer bucket list, with a
+  longer timeout (config: `resultVoteTimeoutSeconds`, e.g. 30–45s — yardage
+  takes longer to read off a broadcast than run/pass does).
+
+Because these checks need to fire even if no *new* report ever arrives to
+trigger them (a vote can stall), a scheduled function (Cloud Scheduler,
+running every ~10s) sweeps currently-open type/result votes across active
+games and finalizes any that have timed out — the per-write trigger alone
+isn't sufficient.
+
+### 12.4 Reporting-accuracy ledger
+
+Runs twice per play — once against the type vote, once against the result
+vote — comparing each eligible reporter's latest report to the official
+outcome **and** to their own wager on that pool:
+
+| Report vs. official | Had a wager matching the bad report? | Outcome |
+|---|---|---|
+| Agrees | — | small credit reward (config `reportingBonusCredits`, e.g. 3) |
+| Result off by 1 band | — | no penalty — normal misperception |
+| Result off by exactly 2 bands | — | no penalty (default; revisit if data disagrees) |
+| Result off by >2 bands | No | no penalty — honest wide miss |
+| Result off by >2 bands | **Yes** | penalty (lose `reportingBonusCredits`) |
+| Type disagrees | **Yes, matches their wager** | penalty |
+| Type disagrees | No | no penalty |
+
+"Band distance" is well-defined for the run ladder (loss/0/1/2/3/4/5+ is a
+clean ordinal sequence) but **not** for the pass list, which mixes
+categorical outcomes (interception, sack, scramble, incompletion) with
+yardage bands. This needs an explicit distance table in `games/{gameId}.config`
+(not an assumed array-index difference) — e.g. treating interception/sack/
+scramble as mutually "adjacent" (all quick negative-for-offense outcomes
+often confused live) but far from any positive-yardage band. **Defining that
+table is an open task**, not resolved by this section.
+
+Settlement writes these as new ledger entries (`reason: "reporting_bonus" |
+"reporting_penalty"`), alongside the existing `settlement` entries, once the
+official type and result are both known.
+
+### 12.5 Data model additions
+
+```
+games/{gameId}/plays/{playId}/reports/{autoId}   // APPEND-ONLY, like wagers
+  playerUid, phase: snap | type | result, value
+  reportedAt: serverTimestamp          // rules-enforced == request.time
+
+games/{gameId}/plays/{playId}
+  + typeOfficial, resultOfficial       // set by the finalize functions
+  + reportingFlag?: { reason, marginAtFinalize, ... }   // §12.6 audit trail
+
+games/{gameId}.config
+  + snapBurstWindowSeconds, snapBurstMinReports
+  + typeVoteStableShare, typeVoteTimeoutSeconds, resultVoteTimeoutSeconds
+  + reportQuorumMin, reportMarginAutoTrust, reportMarginSuspicious
+  + reportingBonusCredits
+  + passBucketDistanceTable            // explicit adjacency, not index-diff
+  + stakeConcentrationCapFraction
+```
+
+New Cloud Functions: a report-write trigger (dispatches on `phase`), a
+scheduled timeout sweep (§12.3), and a reporting-accuracy settlement step
+that runs alongside the existing `settlePlayHandler`.
+
+### 12.6 Sybil resistance: quorum-gated hybrid (decided)
+
+Anonymous Firebase Auth plus a free grubstake makes a "voter" free to create
+— any Sybil-resistance built on raw account count is weak by construction.
+Rather than treat this as solvable outright, the design leans on raising the
+cost of a fake voter, requiring a comfortable margin instead of a bare
+majority before trusting the crowd unsupervised, and catching what slips
+through with detection plus a human escalation path.
+
+**Eligibility to report on a pool** — all three required:
+1. An active stake > 0 on *that specific pool*, *that specific play* (ties
+   voting rights to skin in the game — the same principle the reward/penalty
+   asymmetry in §12.4 already relies on).
+2. A Google-linked account, not anonymous.
+3. The account was linked before the game's scheduled start (blocks
+   same-day mass signup targeted at one game).
+
+**Auto-trust the crowd result, no operator involved, when:**
+- `reportQuorumMin` distinct eligible reporters voted on that pool
+  (starting point: 15), **and**
+- the majority share is ≥ `reportMarginAutoTrust` (starting point: 65% — not
+  a bare majority; a thin win is exactly what an adversary can most easily
+  manufacture, and exactly the case where §12.4's ledger backfires, since
+  colluders who *are* the majority reward each other and penalize honest
+  dissenters).
+
+**Below quorum or margin:** falls back per-game, not per-emergency. If the
+game has an assigned operator, they enter the result manually — today's
+model, unchanged. If not, and quorum isn't met within a timeout, VOID and
+refund that play (existing mechanism) — a game without an operator plays in
+a degraded mode (occasional voided plays) rather than requiring a standing
+operator to exist at all.
+
+**Non-blocking fraud detection above quorum.** Settlement doesn't wait on
+this, but flags a play for after-the-fact review (`reportingFlag` on the
+play doc, feeding a moderation queue) when: margin lands in the
+`reportMarginSuspicious` band (65–75% — technically cleared but thin), the
+winning side's stake is unusually concentrated in a few large wagers, or a
+disproportionate share of the decisive margin came from recently-linked
+accounts. A small on-call moderation pool — not per-game live operators, a
+handful of people triaging exception queues across many concurrent games —
+reviews flagged plays and can reverse via the existing UNDO path. The
+existing anti-cheat rule that an operator can't hold player stakes in a game
+they oversee (§8) should extend to this moderation pool for whatever games
+they review.
+
+**Independent guardrail:** cap any single wager at `stakeConcentrationCapFraction`
+of its pool's opposing stakes (starting point: 25%), bounding the maximum
+payoff of a successful manipulation regardless of how the vote was won. This
+is arguably worth adding to the existing operator-driven model too, not just
+this proposal.
+
+**What this buys, operationally:** large, well-attended broadcast games —
+where OPERATIONS.md's staffing problem is worst — get full crowd automation.
+Small friend-group games keep today's trusted-operator model by default,
+which costs nothing since a host is trivially available there anyway.
+
+### 12.7 Open questions / what needs real data before shipping
+
+- All numeric parameters in §12.6/§12.3 (quorum size, margins, burst/vote
+  timeouts, stake cap) are starting guesses — treat the eventual live dry
+  run (§11.4) as needing to calibrate *these* too, alongside the lock window
+  and bucket list it already exists to inform.
+- The pass-bucket distance table (§12.4) isn't defined yet.
+- Whether "exactly 2 bands off" should be penalized is an open call; this
+  section defaults to no-penalty, but revisit once real disagreement
+  patterns exist to look at.
+- This is a materially sized build (new subcollection, several new Cloud
+  Functions, new player-facing reporting UI) — scope it as its own phase in
+  §9, not a small patch, if and when it's greenlit for implementation.
+for the full context.
