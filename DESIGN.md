@@ -491,7 +491,10 @@ Recomputed by the settlement function each play; one public doc (§6).
 Anti-cheat summary: server timestamps + retroactive cutoff (§2), append-only
 wagers, function-only money writes, operator can't hold player balance in the
 game they operate (enforced in rules: `operatorUids` may not have a player doc
-with nonzero stakes in the same game). Collusion with a fast-feed friend is
+with nonzero stakes in the same game). Under §12, `operatorUids` only confers
+scheduling authority, and the live override power this rule really guards
+against belongs to the `monitor` claim instead — the same conflict-of-interest
+rule applies there too (§12.9). Collusion with a fast-feed friend is
 mitigated by the lock window (§2.3), not eliminated — parimutuel pools at least
 mean cheaters take money from the pool, not from the house.
 
