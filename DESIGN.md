@@ -156,16 +156,26 @@ leaderboards). Markers are events on the game, not play states.
 ### 3.1 Outcome buckets (initial, tuning deferred)
 
 - **Run:** loss of yards · 0 yards · 1 · 2 · 3 · 4 · 5+ yards (7 buckets)
-- **Pass:** interception · sack · scramble · incompletion · loss of yards ·
-  0 yards · 1–3 · 4–8 · 9–15 · 16+ yards (10 buckets)
+- **Pass:** four one-off outcomes — **Incomplete · Intercepted · Sack ·
+  Scramble** — plus six completion-yardage bands: **<5 · 5–7 · 8–10 · 11–15
+  · 16–20 · 21+** (10 buckets total)
 
 Operator classification rules (judgment calls the operator resolves, worth
 putting in an operator help sheet):
 
-- *Scramble* = called pass, QB forced to run, gained ≥ 0 yards. A QB run for a
-  loss behind the line is a *sack* by NFL convention; follow that.
-- Designed QB runs, RPOs kept by the QB, and end-arounds count as **run**.
-- Yardage is official gain/loss as the radio crew announces it.
+- **Sack vs. Scramble:** both cover a called pass where the QB is forced to
+  keep the ball rather than throw it. **Sack** = the QB loses yards;
+  **Scramble** = the QB gains yards (0/no gain counts as a scramble, not a
+  sack — a sack requires an actual loss). A QB run for a loss behind the
+  line of scrimmage is a sack by NFL convention regardless of whether it
+  started as a designed pass play.
+- Designed QB runs, RPOs kept by the QB pre-snap, and end-arounds count as
+  **run**, not scramble — scramble specifically means a called pass that
+  broke down.
+- **Completion-yardage bands apply only to completed passes** — total gain
+  including yards after the catch, official as the radio crew announces it.
+  Sacks and scrambles are their own buckets regardless of exact yardage;
+  they never also get sorted into a yardage band.
 
 Buckets live in a config document, not in code, so ranges can be tuned later
 without an app release (client renders whatever bucket list the game config
@@ -767,26 +777,43 @@ isn't sufficient.
 
 Runs twice per play — once against the type vote, once against the result
 vote — comparing each eligible reporter's latest report to the official
-outcome **and** to their own wager on that pool:
+outcome **and** to their own wager on that pool.
 
-| Report vs. official | Had a wager matching the bad report? | Outcome |
-|---|---|---|
-| Agrees | — | small credit reward (config `reportingBonusCredits`, e.g. 3) |
-| Result off by 1 band | — | no penalty — normal misperception |
-| Result off by exactly 2 bands | — | no penalty (default; revisit if data disagrees) |
-| Result off by >2 bands | No | no penalty — honest wide miss |
-| Result off by >2 bands | **Yes** | penalty (lose `reportingBonusCredits`) |
-| Type disagrees | **Yes, matches their wager** | penalty |
-| Type disagrees | No | no penalty |
+**Type vote (run/pass):** agreement earns a small credit reward (config
+`reportingBonusCredits`, e.g. 3). Disagreement is penalized (lose that same
+amount) only if the reporter's own wager matches their bad report — an
+honest miss with no stake riding on it costs nothing.
 
-"Band distance" is well-defined for the run ladder (loss/0/1/2/3/4/5+ is a
-clean ordinal sequence) but **not** for the pass list, which mixes
-categorical outcomes (interception, sack, scramble, incompletion) with
-yardage bands. This needs an explicit distance table in `games/{gameId}.config`
-(not an assumed array-index difference) — e.g. treating interception/sack/
-scramble as mutually "adjacent" (all quick negative-for-offense outcomes
-often confused live) but far from any positive-yardage band. **Defining that
-table is an open task**, not resolved by this section.
+**Result vote** has the same agree/reward, disagree-only-if-self-serving
+shape, but is distance-aware: a report can be "close" to the official result
+without being a real miss, and closeness is never penalized even when it
+happens to match the reporter's wager.
+
+| Distance from the official result | Outcome |
+|---|---|
+| Exact match | reward (`reportingBonusCredits`) |
+| ≤2 positions apart on an ordinal ladder | no penalty, regardless of wager — normal misperception |
+| >2 positions apart on an ordinal ladder, **and matches the reporter's wager** | penalty |
+| >2 positions apart on an ordinal ladder, wager doesn't match | no penalty — honest wide miss |
+| Sack ↔ Scramble (the one forgiven categorical pair) | no penalty, regardless of wager |
+| Any other categorical mismatch | treated as "far" — same rule as >2 positions apart |
+
+"Ordinal ladder" means run's 7 bands (loss/0/1/2/3/4/5+) or pass's 6
+completion-yardage bands (<5/5–7/8–10/11–15/16–20/21+) — run buckets have no
+categorical one-offs, so only the first three rows ever apply there. Pass
+buckets add the two categorical rows: **Sack ↔ Scramble is the sole
+adjacency explicitly exempted** from penalty on a wager-matching
+disagreement (both are "QB forced to keep the ball," easily confused live,
+per §3.1). Every other pairing among {Incomplete, Intercepted, Sack,
+Scramble} — and any of those four against a completion-yardage band — is
+"far," following the same rule as a >2-position ordinal miss: penalized only
+if it matches the reporter's wager.
+
+This is encoded as `games/{gameId}.config.passBucketAdjacency`, a list of
+adjacent pairs (e.g. `[["sack", "scramble"]]`) — everything not listed is
+"far." This resolves what an earlier draft of this section left as an open
+task (a full distance table wasn't needed; the pass list turns out to have
+exactly one forgiven pair, not a graded scale).
 
 Settlement writes these as new ledger entries (`reason: "reporting_bonus" |
 "reporting_penalty"`), alongside the existing `settlement` entries, once the
@@ -808,7 +835,7 @@ games/{gameId}.config
   + typeVoteStableShare, typeVoteTimeoutSeconds, resultVoteTimeoutSeconds
   + reportQuorumMin, reportMarginAutoTrust, reportMarginSuspicious
   + reportingBonusCredits
-  + passBucketDistanceTable            // explicit adjacency, not index-diff
+  + passBucketAdjacency                // e.g. [["sack","scramble"]] — §12.4
   + stakeConcentrationCapFraction
 ```
 
@@ -879,11 +906,11 @@ which costs nothing since a host is trivially available there anyway.
   timeouts, stake cap) are starting guesses — treat the eventual live dry
   run (§11.4) as needing to calibrate *these* too, alongside the lock window
   and bucket list it already exists to inform.
-- The pass-bucket distance table (§12.4) isn't defined yet.
-- Whether "exactly 2 bands off" should be penalized is an open call; this
-  section defaults to no-penalty, but revisit once real disagreement
-  patterns exist to look at.
+- ~~The pass-bucket distance table (§12.4) isn't defined yet.~~ Resolved:
+  Sack↔Scramble is the sole adjacency; everything else is "far" (§12.4).
+- ~~Whether "exactly 2 bands off" should be penalized.~~ Resolved: ≤2 is
+  never penalized, >2 is penalized only if it matches the reporter's wager
+  (§12.4).
 - This is a materially sized build (new subcollection, several new Cloud
   Functions, new player-facing reporting UI) — scope it as its own phase in
   §9, not a small patch, if and when it's greenlit for implementation.
-for the full context.
