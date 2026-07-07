@@ -525,10 +525,10 @@ single boolean ("does this player see ads").
   "Remove ads" button in the same spot the ad occupies — the upgrade offer
   lives exactly where the ads are, and disappears the instant a purchase
   completes (the composable emits nothing for premium users).
-- **Interstitials:** shown only at period-marker breaks — End Q1, Half, End
-  Q3, End Game. **OT is deliberately excluded** because it resumes play
-  rather than ending it; an interstitial there would interrupt a live period
-  the way a mid-play interstitial would. `BreakInterstitialGate` (pure,
+- **Interstitials — period-marker breaks:** shown at End Q1, Half, End Q3,
+  End Game. **OT is deliberately excluded** because it resumes play rather
+  than ending it; an interstitial there would interrupt a live period the
+  way a mid-play interstitial would. `BreakInterstitialGate` (pure,
   unit-tested, no Android/ads imports) encodes the rules: the first observed
   period value never fires (absorbs mid-break joins, process restarts,
   rotation), repeated emissions of the same value never fire (Firestore
@@ -537,6 +537,15 @@ single boolean ("does this player see ads").
   interstitial is preloaded ahead of time and shown only if ready; a
   not-yet-loaded ad is simply skipped for that break rather than delaying
   play resumption.
+- **Interstitials — commercial breaks:** period-marker breaks are, in
+  practice, a *subset* of a broadcast's real commercial breaks (end of
+  quarter and halftime are themselves commercial breaks) — an NFL game runs
+  roughly 16–20 commercial breaks total (8–10 per half), most of which
+  weren't captured by the period-marker case above at all. §12.8 defines a
+  player-driven Commercial/Game mode, using the same burst-detection pattern
+  as SNAP (§12.2), that captures this much larger ad inventory. This is a
+  meaningfully bigger revenue surface than the period-marker case alone —
+  see §12.8's estimate.
 
 ### 10.2 Entitlement (Play Billing)
 
@@ -914,3 +923,67 @@ which costs nothing since a host is trivially available there anyway.
 - This is a materially sized build (new subcollection, several new Cloud
   Functions, new player-facing reporting UI) — scope it as its own phase in
   §9, not a small patch, if and when it's greenlit for implementation.
+
+### 12.8 Commercial/Game ad mode (extends §10.1)
+
+**Status: proposed, not built.** A Commercial/Game button pair, reusing
+SNAP's burst-detection pattern (§12.2) rather than the type/result
+majority-vote pattern (§12.3), to capture commercial-break ad inventory that
+period-marker interstitials alone miss (§10.1).
+
+**Mechanism — hybrid personal + crowd, unlike SNAP:**
+- Tapping **Commercial** shows *that player's own* preloaded interstitial
+  immediately, client-side (the existing `AdsController.showInterstitialIfReady`
+  plumbing — this feature mostly needs a new trigger, not new ad-serving
+  code). Tapping **Game** dismisses back to the live game view immediately,
+  for that player alone, unconditionally.
+- Once enough distinct taps of one kind cross a threshold within a rolling
+  window (a new `games/{gameId}/commercialSignals/{autoId}` collection —
+  `playerUid`, `action: enter | exit`, `signaledAt: serverTimestamp` — watched
+  the same way SNAP reports are), a function flips
+  `games/{gameId}.adMode: "game" | "commercial"`. Every client already
+  listens to the game doc, so this needs no new listener, just a reaction to
+  the field flip.
+- Within one confirmed commercial-mode session, the app can chain a small,
+  capped number of additional preloaded interstitials (product judgment
+  call — start with 1, consider up to 2–3) rather than reusing the
+  period-marker case's 3-minute rate limit, which exists to space out
+  *separate* breaks, not ads within one already-confirmed break.
+
+**Lower trust bar than SNAP/type/result, deliberately.** Nothing here
+affects settlement, wagers, or the ledger, so none of §12.6's quorum/Sybil
+machinery is needed — worst-case abuse is an annoying extra ad, not an
+exploitable financial one.
+
+**The one real risk, and its mitigation.** Unlike SNAP (which only ever
+*ends* betting), a false or malicious crowd-triggered switch to commercial
+mode could hide the live game screen from a player mid-play, right as they'd
+otherwise see or adjust a wager before cutoff — a fairness problem specific
+to this feature. Mitigation: the **crowd-forced** switch should skip any
+player who's interacted with the wager UI within roughly the last
+`lockWindowSeconds` (they're plausibly watching a live play, not missing a
+real break); the **personal** Commercial/Game buttons stay available to
+everyone unconditionally regardless, so nobody is ever trapped in an ad
+against their will.
+
+**Illustrative revenue estimate (not a forecast).** Modeling a 3-hour game,
+1,000 joined players, a placeholder 5% premium (ad-free) conversion, and
+list-price AdMob ranges:
+
+| Scenario | Commercial breaks/game | Interstitials/break | Impressions (950 eligible players) | Interstitial revenue @ $4–10 eCPM |
+|---|---|---|---|---|
+| Low | 16 | 1 | ~12,900 | $52–$129 |
+| Mid | 18 | 1.5 | ~21,850 | $87–$219 |
+| High | 20 | 2 | ~32,300 | $129–$323 |
+
+Add the continuous banner (~$51–$205/game at this player count, unchanged
+by this feature) for a combined **~$100–$530 per 1,000 players per game**,
+midpoint roughly $250–$300 — against period-marker-only interstitials alone,
+this addition roughly doubles total estimated ad revenue and makes
+interstitials a co-equal revenue driver alongside the banner rather than a
+minor add-on. Real eCPM depends heavily on geography, AdMob fill-rate ramp
+for a new app, seasonal sports/holiday ad demand, and whether AdMob's
+content classification treats wagering-adjacent mechanics as
+gambling-adjacent (which can restrict eligible advertiser demand even though
+this is legally credits-only, not real-money gambling — CLAUDE.md's own
+distinction). Treat these figures as planning inputs, not a commitment.
