@@ -24,11 +24,15 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.outcoached.app.AppContainer
 import com.outcoached.app.ads.AdBanner
 import com.outcoached.app.ads.AdsController
 import com.outcoached.app.ads.BreakInterstitialGate
 import com.outcoached.app.ads.ConsentManager
+import com.outcoached.app.ads.WagerActivityTracker
+import com.outcoached.app.data.model.AdMode
 import com.outcoached.app.ui.leaderboard.LeaderboardScreen
 import com.outcoached.app.ui.leaderboard.LeaderboardViewModel
 import com.outcoached.app.ui.operator.OperatorScreen
@@ -62,6 +66,24 @@ fun GameHomeScreen(gameId: String) {
     LaunchedEffect(canRequestAds) { AdsController.preloadInterstitial(context) }
     LaunchedEffect(game?.period) {
         if (interstitialGate.onPeriodUpdate(game?.period) && activity != null) {
+            AdsController.showInterstitialIfReady(activity)
+        }
+    }
+
+    // §12.8 — crowd-confirmed commercial mode forces an interstitial, but
+    // never onto someone who just touched the wager UI (they're plausibly
+    // watching a live play, not missing a real break). First emission is
+    // absorbed the same way BreakInterstitialGate absorbs mid-break joins.
+    val lockWindowMillis = (game?.config?.lockWindowSeconds ?: 10) * 1000L
+    var seenAdMode by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(game?.adMode) {
+        val newMode = game?.adMode
+        val isFirstObservation = seenAdMode == null && newMode != null
+        val changedToCommercial = seenAdMode != null && seenAdMode != newMode && newMode == AdMode.COMMERCIAL
+        seenAdMode = newMode ?: seenAdMode
+        if (changedToCommercial && !isFirstObservation && activity != null &&
+            !WagerActivityTracker.interactedWithin(lockWindowMillis)
+        ) {
             AdsController.showInterstitialIfReady(activity)
         }
     }

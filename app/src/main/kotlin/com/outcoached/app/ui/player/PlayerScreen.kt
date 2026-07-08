@@ -26,9 +26,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.activity.compose.LocalActivity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import com.outcoached.app.ads.AdsController
+import com.outcoached.app.crowd.CrowdMoments
 import com.outcoached.app.data.model.PlayState
 import com.outcoached.app.data.model.PlayType
 import com.outcoached.app.ui.common.BucketGrid
@@ -92,7 +95,89 @@ fun PlayerScreen(viewModel: PlayerViewModel) {
                 Text(if (state.isSubmitting) "Submitting…" else "Lock in pick")
             }
 
+            if (state.isCrowdRun) {
+                CrowdControls(state, viewModel)
+            }
+
             state.error?.let { Text("Error: $it") }
+        }
+    }
+}
+
+/**
+ * DESIGN.md §12 — the crowd signal/reporting surfaces, shown only for
+ * crowd-run games. Deliberately visually distinct (secondary container)
+ * from the wager picker above so "my bet" and "what I'm watching happen"
+ * never blur (§12.3).
+ */
+@Composable
+private fun CrowdControls(state: PlayerUiState, viewModel: PlayerViewModel) {
+    val game = state.game ?: return
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.secondaryContainer)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Crowd calls", style = MaterialTheme.typography.titleMedium)
+
+        // §12.2 — SNAP, the most frequent signal, biggest button.
+        if (state.play?.state == PlayState.OPEN && game.status != com.outcoached.app.data.model.GameStatus.SCHEDULED) {
+            Button(onClick = viewModel::sendSnapSignal, modifier = Modifier.fillMaxWidth()) {
+                Text("SNAP — ball is live")
+            }
+        }
+
+        // §12.3 — post-snap reporting: what actually happened.
+        if (state.play?.state == PlayState.LOCKED && state.play.result == null) {
+            Text("What happened?", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(PlayType.RUN, PlayType.PASS).forEach { type ->
+                    Button(
+                        onClick = { viewModel.reportType(type) },
+                        enabled = state.reportedType != type,
+                    ) {
+                        Text(if (state.reportedType == type) "✓ ${type.uppercase()}" else type.uppercase())
+                    }
+                }
+            }
+            if (state.reportedType != null) {
+                BucketGrid(
+                    buckets = state.reportableBuckets,
+                    selected = state.reportedBucket,
+                    onSelect = viewModel::reportBucket,
+                    enabled = true,
+                )
+            }
+        }
+
+        // §12.2 — kickoff / period boundaries, contextual to game state.
+        val moments = CrowdMoments.availableMoments(game)
+        if (moments.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                moments.forEach { moment ->
+                    Button(onClick = { viewModel.sendMomentSignal(moment.momentType) }) {
+                        Text(moment.label)
+                    }
+                }
+            }
+        }
+
+        // §12.8 — Commercial/Game toggle: personal effect immediately (the
+        // interstitial shows right here), crowd effect via the adMode burst.
+        val activity = LocalActivity.current
+        CrowdMoments.commercialToggle(game)?.let { toggle ->
+            Button(onClick = {
+                viewModel.sendMomentSignal(toggle.momentType)
+                if (toggle.momentType == CrowdMoments.COMMERCIAL_ENTER && activity != null) {
+                    AdsController.showInterstitialIfReady(activity)
+                }
+            }) {
+                Text(toggle.label)
+            }
         }
     }
 }

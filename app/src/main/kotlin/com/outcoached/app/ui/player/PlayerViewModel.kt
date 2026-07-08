@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.outcoached.app.ads.WagerActivityTracker
 import com.outcoached.app.data.model.Game
 import com.outcoached.app.data.model.Play
 import com.outcoached.app.data.model.PlayState
@@ -48,6 +49,10 @@ data class PlayerUiState(
     val isSubmitting: Boolean = false,
     val error: String? = null,
     val resultBanner: ResultBanner? = null,
+    // §12.3 — the player's own current crowd reports (local echo; the vote
+    // itself is tallied server-side from the append-only reports).
+    val reportedType: String? = null,
+    val reportedBucket: String? = null,
 ) {
     val availableBuckets: List<String>
         get() = if (selectedType == PlayType.RUN) game?.config?.buckets?.run.orEmpty()
@@ -55,6 +60,18 @@ data class PlayerUiState(
 
     val availableToStake: Long
         get() = player?.balance ?: 0 // reserved-pending-stake display refinement comes with §4.4 wiring
+
+    /** §12 — whether this game shows the crowd signal/reporting surfaces at all. */
+    val isCrowdRun: Boolean
+        get() = game?.isCrowdRun == true
+
+    /** Buckets for the *reporting* surface, keyed off the reported type (not the wager pick). */
+    val reportableBuckets: List<String>
+        get() = when (reportedType) {
+            PlayType.RUN -> game?.config?.buckets?.run.orEmpty()
+            PlayType.PASS -> game?.config?.buckets?.pass.orEmpty()
+            else -> emptyList()
+        }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -69,6 +86,15 @@ class PlayerViewModel(
     private val error = MutableStateFlow<String?>(null)
     private val isSubmitting = MutableStateFlow(false)
     private val dismissedBannerPlayId = MutableStateFlow<String?>(null)
+
+    /** §12.3 — local echo of this player's latest crowd reports, keyed by playId so they reset per play. */
+    private val crowdReports = MutableStateFlow(CrowdReportInputs())
+
+    private data class CrowdReportInputs(
+        val playId: String? = null,
+        val reportedType: String? = null,
+        val reportedBucket: String? = null,
+    )
 
     private val gameFlow = gameRepository.observeGame(gameId)
 
@@ -127,8 +153,16 @@ class PlayerViewModel(
         banner?.takeIf { it.playId != dismissedId }
     }
 
-    val uiState: StateFlow<PlayerUiState> = combine(coreFlow, inputsFlow, bannerAndDismissFlow) { core, inputs, banner ->
+    val uiState: StateFlow<PlayerUiState> = combine(
+        coreFlow,
+        inputsFlow,
+        bannerAndDismissFlow,
+        crowdReports,
+    ) { core, inputs, banner, reports ->
         val (game, play, player) = core
+        // Reports echo only for the play they were made on — a new play
+        // resets the reporting surface.
+        val reportsApply = reports.playId != null && reports.playId == game?.currentPlayId
         PlayerUiState(
             game = game,
             play = play,
@@ -139,6 +173,8 @@ class PlayerViewModel(
             isSubmitting = inputs.isSubmitting,
             error = inputs.error,
             resultBanner = banner,
+            reportedType = if (reportsApply) reports.reportedType else null,
+            reportedBucket = if (reportsApply) reports.reportedBucket else null,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PlayerUiState())
 
@@ -158,14 +194,17 @@ class PlayerViewModel(
     }
 
     fun selectType(type: String) {
+        WagerActivityTracker.recordInteraction()
         selection.value = type to null
     }
 
     fun selectBucket(bucket: String) {
+        WagerActivityTracker.recordInteraction()
         selection.value = selection.value.first to bucket
     }
 
     fun setStake(amount: Long) {
+        WagerActivityTracker.recordInteraction()
         stake.value = amount.coerceAtLeast(0)
     }
 
@@ -174,6 +213,7 @@ class PlayerViewModel(
     }
 
     fun submitPick() {
+        WagerActivityTracker.recordInteraction()
         val state = uiState.value
         val bucket = state.selectedBucket ?: return
         val playId = state.game?.currentPlayId ?: return
@@ -198,6 +238,58 @@ class PlayerViewModel(
                 error.value = it.message
             }
             isSubmitting.value = false
+        }
+    }
+
+    // ---- Crowd signals & reports (DESIGN.md §12) ---------------------------
+    // Fire-and-forget writes; the backend decides everything (burst
+    // detection, votes, quorum). Failures are logged but not surfaced as
+    // blocking errors — one lost press among a crowd is by design survivable.
+
+    /** §12.2 — SNAP press while the play is open. */
+    fun sendSnapSignal() {
+        val state = uiState.value
+        val playId = state.game?.currentPlayId ?: return
+        val uid = authRepository.currentUid ?: return
+        if (state.play?.state != PlayState.OPEN) return
+        viewModelScope.launch {
+            runCatching { gameRepository.sendReport(gameId, playId, uid, "snap", "") }
+                .onFailure { Log.w(TAG, "snap signal failed", it) }
+        }
+    }
+
+    /** §12.2 — kickoff / period markers / commercial mode (momentType from CrowdMoments). */
+    fun sendMomentSignal(momentType: String) {
+        val uid = authRepository.currentUid ?: return
+        viewModelScope.launch {
+            runCatching { gameRepository.sendMomentSignal(gameId, uid, momentType) }
+                .onFailure { Log.w(TAG, "moment signal $momentType failed", it) }
+        }
+    }
+
+    /** §12.3 — corrigible run/pass report; switching type clears the bucket report echo. */
+    fun reportType(type: String) {
+        val state = uiState.value
+        val playId = state.game?.currentPlayId ?: return
+        val uid = authRepository.currentUid ?: return
+        if (state.play?.state != PlayState.LOCKED || state.play.result != null) return
+        crowdReports.value = CrowdReportInputs(playId = playId, reportedType = type, reportedBucket = null)
+        viewModelScope.launch {
+            runCatching { gameRepository.sendReport(gameId, playId, uid, "type", type) }
+                .onFailure { Log.w(TAG, "type report failed", it) }
+        }
+    }
+
+    /** §12.3 — corrigible outcome-bucket report, within the reported type's list. */
+    fun reportBucket(bucket: String) {
+        val state = uiState.value
+        val playId = state.game?.currentPlayId ?: return
+        val uid = authRepository.currentUid ?: return
+        if (state.play?.state != PlayState.LOCKED || state.play.result != null) return
+        crowdReports.value = crowdReports.value.copy(playId = playId, reportedBucket = bucket)
+        viewModelScope.launch {
+            runCatching { gameRepository.sendReport(gameId, playId, uid, "result", bucket) }
+                .onFailure { Log.w(TAG, "result report failed", it) }
         }
     }
 

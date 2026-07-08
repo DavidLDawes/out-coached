@@ -16,6 +16,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,14 +40,21 @@ private const val TAG = "JoinGameScreen"
 
 /** DESIGN.md §7.1 — "Join game" by code; joining seeds a player doc at the game's grubstake. */
 @Composable
-fun JoinGameScreen(onJoined: (gameId: String) -> Unit) {
+fun JoinGameScreen(onJoined: (gameId: String) -> Unit, onOpenMonitor: () -> Unit = {}) {
     var gameId by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var isLinkedToGoogle by remember { mutableStateOf(AppContainer.authRepository.isLinkedToGoogle) }
     var linkedEmail by remember { mutableStateOf(AppContainer.authRepository.currentUserEmail) }
+    var isMonitor by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+
+    // §12.9 — surface the monitor console entry point only for the claim
+    // holder. UI convenience; the Cloud Functions re-check on every action.
+    LaunchedEffect(Unit) {
+        isMonitor = runCatching { AppContainer.authRepository.isMonitor() }.getOrDefault(false)
+    }
 
     // DESIGN.md §9 step 3: FCM game-start pings need this on API 33+; a
     // denial just means no notification, not a broken join, so this is
@@ -107,6 +115,10 @@ fun JoinGameScreen(onJoined: (gameId: String) -> Unit) {
                         }
                     }
                 }) { Text("Sign in with Google to keep your identity across devices") }
+            }
+
+            if (isMonitor) {
+                OutlinedButton(onClick = onOpenMonitor) { Text("Monitor console") }
             }
 
             // Consent revocation entry point — required (and shown) only in
