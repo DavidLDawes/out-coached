@@ -166,4 +166,92 @@ class PlayerViewModelTest {
         assertEquals("network down", viewModel.uiState.value.error)
         assertEquals(false, viewModel.uiState.value.isSubmitting)
     }
+
+    // ---- Crowd signals & reports (DESIGN.md §12) ---------------------------
+
+    @Test
+    fun `sendSnapSignal writes a snap report only while the play is open`() = runTest(dispatcher) {
+        val viewModel = buildViewModel()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.sendSnapSignal()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        coVerify(exactly = 1) { gameRepository.sendReport(gameId, "0001", uid, "snap", "") }
+    }
+
+    @Test
+    fun `sendSnapSignal does nothing once the play has locked`() = runTest(dispatcher) {
+        every { gameRepository.observePlay(gameId, "0001") } returns
+            MutableStateFlow(Play(state = PlayState.LOCKED))
+
+        val viewModel = buildViewModel()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.sendSnapSignal()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        coVerify(exactly = 0) { gameRepository.sendReport(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `reportType writes a type report on a locked play and echoes locally`() = runTest(dispatcher) {
+        every { gameRepository.observePlay(gameId, "0001") } returns
+            MutableStateFlow(Play(state = PlayState.LOCKED))
+
+        val viewModel = buildViewModel()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.reportType(PlayType.RUN)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        coVerify(exactly = 1) { gameRepository.sendReport(gameId, "0001", uid, "type", PlayType.RUN) }
+        assertEquals(PlayType.RUN, viewModel.uiState.value.reportedType)
+        assertEquals(listOf("0", "1", "5+"), viewModel.uiState.value.reportableBuckets)
+    }
+
+    @Test
+    fun `reportType is rejected while the play is still open — no vote before the snap`() = runTest(dispatcher) {
+        val viewModel = buildViewModel()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.reportType(PlayType.RUN)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        coVerify(exactly = 0) { gameRepository.sendReport(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `reportBucket writes a result report and switching type clears the bucket echo`() = runTest(dispatcher) {
+        every { gameRepository.observePlay(gameId, "0001") } returns
+            MutableStateFlow(Play(state = PlayState.LOCKED))
+
+        val viewModel = buildViewModel()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.reportType(PlayType.RUN)
+        dispatcher.scheduler.advanceUntilIdle()
+        viewModel.reportBucket("5+")
+        dispatcher.scheduler.advanceUntilIdle()
+
+        coVerify(exactly = 1) { gameRepository.sendReport(gameId, "0001", uid, "result", "5+") }
+        assertEquals("5+", viewModel.uiState.value.reportedBucket)
+
+        // Corrigible (§12.3): flipping the type report resets the bucket echo.
+        viewModel.reportType(PlayType.PASS)
+        dispatcher.scheduler.advanceUntilIdle()
+        assertNull(viewModel.uiState.value.reportedBucket)
+        assertEquals(listOf("sack", "16+"), viewModel.uiState.value.reportableBuckets)
+    }
+
+    @Test
+    fun `sendMomentSignal forwards the momentType to the repository`() = runTest(dispatcher) {
+        val viewModel = buildViewModel()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.sendMomentSignal("end_q1")
+        dispatcher.scheduler.advanceUntilIdle()
+
+        coVerify(exactly = 1) { gameRepository.sendMomentSignal(gameId, uid, "end_q1") }
+    }
 }

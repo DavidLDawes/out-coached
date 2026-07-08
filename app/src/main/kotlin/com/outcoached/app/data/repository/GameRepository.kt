@@ -190,4 +190,62 @@ class GameRepository(
             .call(mapOf("gameId" to gameId, "playId" to playId))
             .await()
     }
+
+    // ---- Crowd-run games (DESIGN.md §12) ------------------------------------
+    // All crowd inputs are append-only, server-timestamped writes — the same
+    // trust model as wagers. Burst detection, votes, quorum, and every state
+    // transition live in the backend's crowdHandlers; nothing here decides
+    // anything.
+
+    /** §12.2 — game-level moment signal (kickoff, period markers, commercial mode). */
+    suspend fun sendMomentSignal(gameId: String, uid: String, momentType: String) {
+        val signal = hashMapOf(
+            "playerUid" to uid,
+            "momentType" to momentType,
+            "signaledAt" to FieldValue.serverTimestamp(),
+        )
+        gameDoc(gameId).collection("momentSignals").add(signal).await()
+    }
+
+    /** §12.2/§12.3 — per-play report: SNAP press, or a type/result vote. */
+    suspend fun sendReport(gameId: String, playId: String, uid: String, phase: String, value: String) {
+        val report = hashMapOf(
+            "playerUid" to uid,
+            "phase" to phase,
+            "value" to value,
+            "reportedAt" to FieldValue.serverTimestamp(),
+        )
+        playDoc(gameId, playId).collection("reports").add(report).await()
+    }
+
+    /** §12.9 — monitor console: every crowd-run game, for the cross-game list. */
+    fun observeCrowdGames(): Flow<List<GameWithId>> = callbackFlow {
+        val registration = db.collection("games")
+            .whereIn("config.crowdMode", listOf("shadow", "live"))
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val games = snapshot?.documents.orEmpty().mapNotNull { doc ->
+                    doc.toObject(Game::class.java)?.let { GameWithId(doc.id, it) }
+                }
+                trySend(games)
+            }
+        awaitClose { registration.remove() }
+    }
+
+    /** §12.9 — monitor-only: cancel a pending end_game/start_ot grace hold. */
+    suspend fun cancelHold(gameId: String) {
+        functions.getHttpsCallable("cancelHold").call(mapOf("gameId" to gameId)).await()
+    }
+
+    /** §12.9 — monitor-only: void an open/locked play from the console. */
+    suspend fun monitorVoidPlay(gameId: String, playId: String) {
+        functions.getHttpsCallable("monitorVoidPlay")
+            .call(mapOf("gameId" to gameId, "playId" to playId))
+            .await()
+    }
 }
+
+data class GameWithId(val gameId: String, val game: Game)

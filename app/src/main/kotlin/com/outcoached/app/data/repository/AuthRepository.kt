@@ -30,6 +30,18 @@ class AuthRepository(private val auth: FirebaseAuth) {
     val isLinkedToGoogle: Boolean
         get() = auth.currentUser?.providerData.orEmpty().any { it.providerId == GoogleAuthProvider.PROVIDER_ID }
 
+    /**
+     * DESIGN.md §12.9 — whether this user holds the global `monitor` custom
+     * claim (granted via the backend's grantMonitor script). Gates the
+     * monitor console the same way operatorUids gates the operator tab: a
+     * UI convenience only — the Cloud Functions re-check the claim on every
+     * monitor action.
+     */
+    suspend fun isMonitor(): Boolean {
+        val result = auth.currentUser?.getIdToken(false)?.await() ?: return false
+        return result.claims["monitor"] == true
+    }
+
     suspend fun ensureSignedIn(): String {
         auth.currentUid()?.let { return it }
         Log.d(TAG, "No current user — signing in anonymously")

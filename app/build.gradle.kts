@@ -5,6 +5,9 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.google.services)
+    // DESIGN.md §11.6 — crash visibility, required before unsupervised
+    // (crowd-run) games; see OPERATIONS.md §2.
+    alias(libs.plugins.firebase.crashlytics)
 }
 
 // Release signing lives outside the repo (see keystore.properties.example);
@@ -95,6 +98,7 @@ dependencies {
     implementation(libs.firebase.auth)
     implementation(libs.firebase.functions)
     implementation(libs.firebase.messaging)
+    implementation(libs.firebase.crashlytics)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.play.services)
 

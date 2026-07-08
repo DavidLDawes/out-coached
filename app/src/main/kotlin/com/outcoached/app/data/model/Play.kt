@@ -29,6 +29,13 @@ data class PlaySettlement(
     val reversedBy: String? = null,
 )
 
+/** DESIGN.md §12.6 — non-blocking fraud-detection audit trail on a play. */
+data class ReportingFlag(
+    val reasons: List<String> = emptyList(),
+    val typeShare: Double? = null,
+    val resultShare: Double? = null,
+)
+
 data class Play(
     val state: String = PlayState.OPEN,
     val openedAt: Timestamp? = null,
@@ -36,6 +43,10 @@ data class Play(
     val cutoffAt: Timestamp? = null,
     val result: PlayResult? = null,
     val settlement: PlaySettlement? = null,
+    // §12.3 — crowd-finalized officials; set by the backend vote handlers.
+    val typeOfficial: String? = null,
+    val resultOfficial: String? = null,
+    val reportingFlag: ReportingFlag? = null,
 ) {
     /**
      * Client-side "safe indicator" cosmetics only (DESIGN.md §2.2) — the
