@@ -14,7 +14,7 @@ junit = "4.13.2"
 mockk = "1.14.11"
 turbine = "1.2.1"
 playServicesAds = "25.4.0"
-billing = "8.0.0"
+billing = "9.1.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
