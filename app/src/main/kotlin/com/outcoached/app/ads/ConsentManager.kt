@@ -1,10 +1,10 @@
 package com.outcoached.app.ads
 
 import android.app.Activity
-import android.util.Log
 import com.google.android.ump.ConsentInformation
 import com.google.android.ump.ConsentRequestParameters
 import com.google.android.ump.UserMessagingPlatform
+import com.outcoached.app.util.Obs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -49,13 +49,13 @@ object ConsentManager {
             ConsentRequestParameters.Builder().build(),
             {
                 UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { formError ->
-                    formError?.let { Log.w(TAG, "Consent form error: ${it.message}") }
+                    formError?.let { Obs.warn(TAG, "Consent form error: ${it.message}") }
                     publish(consentInfo, onCanRequestAds)
                 }
             },
             { requestError ->
                 // Offline etc. — cached consent (if any) already applied above.
-                Log.w(TAG, "Consent info update failed: ${requestError.message}")
+                Obs.warn(TAG, "Consent info update failed: ${requestError.message}")
                 publish(consentInfo, onCanRequestAds)
             },
         )
@@ -68,13 +68,17 @@ object ConsentManager {
         val allowed = consentInfo.canRequestAds()
         val newlyAllowed = allowed && !_canRequestAds.value
         _canRequestAds.value = allowed
+        Obs.info(
+            TAG,
+            "Consent resolved: canRequestAds=$allowed, privacyOptionsRequired=${_privacyOptionsRequired.value}",
+        )
         if (newlyAllowed) onCanRequestAds()
     }
 
     /** Consent revocation: shows the same form again for changing choices. */
     fun showPrivacyOptions(activity: Activity) {
         UserMessagingPlatform.showPrivacyOptionsForm(activity) { formError ->
-            formError?.let { Log.w(TAG, "Privacy options form error: ${it.message}") }
+            formError?.let { Obs.warn(TAG, "Privacy options form error: ${it.message}") }
         }
     }
 }

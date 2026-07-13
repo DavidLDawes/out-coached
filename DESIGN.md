@@ -441,6 +441,13 @@ player riffling through buckets doesn't spray documents; the debounce is safe
 because only the final revision would count anyway — but flush immediately on
 app background so a pick isn't lost.
 
+> **[As-built]** The shipped app doesn't auto-write per selection change at
+> all — `selectType`/`selectBucket`/`setStake` only touch local UI state, and
+> a single wager revision is written on an explicit "Lock in pick" submit
+> (`PlayerViewModel.submitPick`). Simpler, and sidesteps the debounce
+> entirely; revisit this paragraph if per-selection auto-save is still
+> wanted.
+
 When the play LOCKS, inputs disable in place. When the result lands, a banner
 animates: outcome, right/wrong on each pool, payout, new balance — then the
 next play's OPEN state resets the grid (sticky previous pick as the default is
@@ -704,16 +711,16 @@ first Play Store upload, not after. Losing it means losing the ability to
 ship updates to an already-published app — there is no recovery path once
 users have installed a build signed with a key nobody has anymore.
 
-### 11.6 Crashlytics still isn't wired in
+### 11.6 Crashlytics — [RESOLVED] now wired in
 
-DESIGN.md §5.1 anticipated Crashlytics/Analytics for this exact phase; it
-hasn't been added yet. This stops being a nice-to-have once operators are
-running games unsupervised across multiple cities (see OPERATIONS.md): a
-silent operator-side crash and "the operator just didn't show up" are
-currently indistinguishable from the player side, which is precisely the
-failure mode the operator-redundancy plan is meant to catch. Wire this in
-before relying on redundancy to actually catch failures rather than just
-theoretically covering for them.
+DESIGN.md §5.1 anticipated Crashlytics/Analytics for this exact phase.
+It's now wired: the plugin/dependency are in `app/build.gradle.kts`
+(automatic crash reporting), and `util/Obs.kt` routes non-fatal failures
+(Firestore listener errors, billing, ad load, consent outcomes) into
+`recordException`/`log` as well as logcat, rather than a bare `Log.*` call
+that only the developer's own device would ever see. This closes the
+silent-operator-crash gap the operator-redundancy plan (OPERATIONS.md)
+depends on being catchable.
 
 ### 11.7 No tooling to create games or assign operators
 

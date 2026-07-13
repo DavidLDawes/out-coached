@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import com.android.billingclient.api.AcknowledgePurchaseParams
 import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingClientStateListener
@@ -16,6 +15,7 @@ import com.android.billingclient.api.Purchase
 import com.android.billingclient.api.PurchasesUpdatedListener
 import com.android.billingclient.api.QueryProductDetailsParams
 import com.android.billingclient.api.QueryPurchasesParams
+import com.outcoached.app.util.Obs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -70,7 +70,7 @@ class PremiumRepository {
                     reconnectDelayMs = 1_000L
                     refreshPurchases(client)
                 } else {
-                    Log.w(TAG, "Billing setup failed: ${result.debugMessage}")
+                    Obs.warn(TAG, "Billing setup failed: ${result.debugMessage} (code ${result.responseCode})")
                 }
             }
 
@@ -106,11 +106,16 @@ class PremiumRepository {
                 AcknowledgePurchaseParams.newBuilder().setPurchaseToken(token).build(),
             ) { ackResult ->
                 if (ackResult.responseCode != BillingClient.BillingResponseCode.OK) {
-                    Log.w(TAG, "Acknowledge failed: ${ackResult.debugMessage}")
+                    Obs.warn(TAG, "Acknowledge failed: ${ackResult.debugMessage} (code ${ackResult.responseCode})")
                 }
             }
         }
         if (entitlement.isPremium || authoritative) {
+            // The money path had zero logging before this — a grant or a
+            // refund-driven revocation should both be visible, not silent.
+            if (entitlement.isPremium != _isPremium.value) {
+                Obs.info(TAG, if (entitlement.isPremium) "Premium entitlement granted" else "Premium entitlement revoked")
+            }
             _isPremium.value = entitlement.isPremium
             prefs?.edit()?.putBoolean(KEY_PREMIUM_OWNED, entitlement.isPremium)?.apply()
         }
@@ -129,7 +134,7 @@ class PremiumRepository {
         client.queryProductDetailsAsync(params) { result, detailsResult ->
             val details = detailsResult.productDetailsList.firstOrNull()
             if (result.responseCode != BillingClient.BillingResponseCode.OK || details == null) {
-                Log.w(TAG, "Product details unavailable: ${result.debugMessage}")
+                Obs.warn(TAG, "Product details unavailable: ${result.debugMessage} (code ${result.responseCode})")
                 return@queryProductDetailsAsync
             }
             val flowParams = BillingFlowParams.newBuilder()

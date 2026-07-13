@@ -24,6 +24,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.activity.compose.LocalActivity
@@ -32,7 +33,8 @@ import com.outcoached.app.AppContainer
 import com.outcoached.app.R
 import com.outcoached.app.ads.AdBanner
 import com.outcoached.app.ads.ConsentManager
-import androidx.compose.runtime.collectAsState
+import com.outcoached.app.util.Obs
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -49,11 +51,17 @@ fun JoinGameScreen(onJoined: (gameId: String) -> Unit, onOpenMonitor: () -> Unit
     var isMonitor by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    // Resolved via stringResource (recomposes on locale/config change) rather
+    // than context.getString() from inside the click handler below, which
+    // wouldn't recompose at all — it's not even composable-callable there.
+    val defaultWebClientId = stringResource(R.string.default_web_client_id)
 
     // §12.9 — surface the monitor console entry point only for the claim
     // holder. UI convenience; the Cloud Functions re-check on every action.
     LaunchedEffect(Unit) {
-        isMonitor = runCatching { AppContainer.authRepository.isMonitor() }.getOrDefault(false)
+        runCatching { AppContainer.authRepository.isMonitor() }
+            .onSuccess { isMonitor = it }
+            .onFailure { Obs.warn(TAG, "isMonitor check failed", it) }
     }
 
     // DESIGN.md §9 step 3: FCM game-start pings need this on API 33+; a
@@ -103,7 +111,7 @@ fun JoinGameScreen(onJoined: (gameId: String) -> Unit, onOpenMonitor: () -> Unit
                             AppContainer.authRepository.ensureSignedIn()
                             AppContainer.authRepository.linkGoogleAccount(
                                 context = context,
-                                webClientId = context.getString(R.string.default_web_client_id),
+                                webClientId = defaultWebClientId,
                             )
                         }.onSuccess {
                             Log.d(TAG, "Google account linked")
@@ -124,7 +132,7 @@ fun JoinGameScreen(onJoined: (gameId: String) -> Unit, onOpenMonitor: () -> Unit
             // Consent revocation entry point — required (and shown) only in
             // regions whose consent framework demands it, e.g. EEA/UK under
             // GDPR. Google's Privacy & messaging program requires this link.
-            val privacyOptionsRequired by ConsentManager.privacyOptionsRequired.collectAsState()
+            val privacyOptionsRequired by ConsentManager.privacyOptionsRequired.collectAsStateWithLifecycle()
             val activity = LocalActivity.current
             if (privacyOptionsRequired) {
                 TextButton(onClick = { activity?.let { ConsentManager.showPrivacyOptions(it) } }) {

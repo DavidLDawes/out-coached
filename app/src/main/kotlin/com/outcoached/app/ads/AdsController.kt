@@ -2,7 +2,6 @@ package com.outcoached.app.ads
 
 import android.app.Activity
 import android.content.Context
-import android.util.Log
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AgeRestrictedTreatment
 import com.google.android.gms.ads.FullScreenContentCallback
@@ -13,6 +12,7 @@ import com.google.android.gms.ads.interstitial.InterstitialAd
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
 import com.outcoached.app.AppContainer
 import com.outcoached.app.R
+import com.outcoached.app.util.Obs
 
 private const val TAG = "AdsController"
 
@@ -21,9 +21,13 @@ private const val TAG = "AdsController"
  * place: every entry point no-ops when the remove-ads upgrade is owned.
  */
 object AdsController {
-    private var initialized = false
-    private var interstitial: InterstitialAd? = null
-    private var loading = false
+    // Every call site (GameHomeScreen's LaunchedEffects, ad SDK callbacks) is
+    // main-thread today, so this isn't a full concurrency fix — but @Volatile
+    // guarantees a write on one thread is visible to a read on another if
+    // that assumption is ever wrong, at negligible cost.
+    @Volatile private var initialized = false
+    @Volatile private var interstitial: InterstitialAd? = null
+    @Volatile private var loading = false
 
     private val isPremium get() = AppContainer.premiumRepository.isPremium.value
 
@@ -59,7 +63,11 @@ object AdsController {
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
                     loading = false
-                    Log.d(TAG, "Interstitial load failed: ${error.message}")
+                    // No-fill is routine (especially in low-traffic/dev
+                    // conditions), so this is a breadcrumb, not
+                    // recordException — but it's now visible in Crashlytics
+                    // logs instead of only logcat.
+                    Obs.warn(TAG, "Interstitial load failed: ${error.message} (code ${error.code})")
                 }
             },
         )

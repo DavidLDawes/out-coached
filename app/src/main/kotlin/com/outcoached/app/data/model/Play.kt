@@ -47,14 +47,4 @@ data class Play(
     val typeOfficial: String? = null,
     val resultOfficial: String? = null,
     val reportingFlag: ReportingFlag? = null,
-) {
-    /**
-     * Client-side "safe indicator" cosmetics only (DESIGN.md §2.2) — the
-     * server's cutoffAt is the actual ruling. Never use this to decide
-     * whether to accept/reject a write; the security rules and settlement
-     * function are the only authority on that.
-     */
-    fun isPastLockWindow(placedAtMillis: Long, lockWindowSeconds: Int, nowMillis: Long): Boolean {
-        return nowMillis - placedAtMillis > lockWindowSeconds * 1000L
-    }
-}
+)
