@@ -14,11 +14,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -50,7 +50,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 @Composable
 fun GameHomeScreen(gameId: String) {
     val navController = rememberNavController()
-    val game by AppContainer.gameRepository.observeGame(gameId).collectAsState(initial = null)
+    // remember(gameId), not a bare call: collectAsState keys its underlying
+    // produceState on the Flow *instance*, so calling observeGame() directly
+    // here would build a new callbackFlow — and re-add/re-remove the
+    // Firestore snapshot listener — on every recomposition, not just when
+    // gameId actually changes.
+    val gameFlow = remember(gameId) { AppContainer.gameRepository.observeGame(gameId) }
+    val game by gameFlow.collectAsStateWithLifecycle(initialValue = null)
     val uid = AppContainer.authRepository.currentUid
     val isOperator = uid != null && game?.operatorUids?.contains(uid) == true
 
@@ -62,7 +68,7 @@ fun GameHomeScreen(gameId: String) {
     val interstitialGate = remember { BreakInterstitialGate() }
     // Keyed on consent so the preload fires whenever the UMP flow finishes
     // after this screen composed (it's a no-op until ads are allowed).
-    val canRequestAds by ConsentManager.canRequestAds.collectAsState()
+    val canRequestAds by ConsentManager.canRequestAds.collectAsStateWithLifecycle()
     LaunchedEffect(canRequestAds) { AdsController.preloadInterstitial(context) }
     LaunchedEffect(game?.period) {
         if (interstitialGate.onPeriodUpdate(game?.period) && activity != null) {

@@ -4,10 +4,13 @@ import app.cash.turbine.test
 import com.outcoached.app.data.model.BucketConfig
 import com.outcoached.app.data.model.Game
 import com.outcoached.app.data.model.GameConfig
+import com.outcoached.app.data.model.LedgerEntry
 import com.outcoached.app.data.model.Play
+import com.outcoached.app.data.model.PlayResult
 import com.outcoached.app.data.model.PlayState
 import com.outcoached.app.data.model.PlayType
 import com.outcoached.app.data.model.Player
+import com.outcoached.app.data.model.WagerRevision
 import com.outcoached.app.data.repository.AuthRepository
 import com.outcoached.app.data.repository.GameRepository
 import io.mockk.coEvery
@@ -26,6 +29,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -67,6 +71,8 @@ class PlayerViewModelTest {
         every { gameRepository.observeGame(gameId) } returns MutableStateFlow(game)
         every { gameRepository.observePlay(gameId, "0001") } returns MutableStateFlow(openPlay)
         every { gameRepository.observePlayer(gameId, uid) } returns MutableStateFlow(Player(balance = 500))
+        // No wager on the current play by default — availableToStake tests override this.
+        every { gameRepository.observeOwnWagerRevisions(gameId, "0001", uid) } returns MutableStateFlow(emptyList())
         coEvery { authRepository.ensureSignedIn() } returns uid
     }
 
@@ -101,6 +107,28 @@ class PlayerViewModelTest {
             viewModel.selectType(PlayType.PASS)
             assertEquals(listOf("sack", "16+"), awaitItem().availableBuckets)
         }
+    }
+
+    @Test
+    fun `availableToStake is the full balance with no wager on the current play`() = runTest(dispatcher) {
+        val viewModel = buildViewModel()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(500, viewModel.uiState.value.availableToStake)
+    }
+
+    @Test
+    fun `availableToStake subtracts a pending wager's stakes from balance`() = runTest(dispatcher) {
+        // DESIGN.md §4.4: stakes deduct at settlement, not placement, so
+        // balance still reads 500 here — the UI must subtract the pending
+        // amount itself to avoid showing a visual double-spend.
+        every { gameRepository.observeOwnWagerRevisions(gameId, "0001", uid) } returns
+            MutableStateFlow(listOf(WagerRevision(playerUid = uid, typeStake = 30, resultStake = 30)))
+
+        val viewModel = buildViewModel()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(440, viewModel.uiState.value.availableToStake) // 500 - (30 + 30)
     }
 
     @Test
@@ -253,5 +281,45 @@ class PlayerViewModelTest {
         dispatcher.scheduler.advanceUntilIdle()
 
         coVerify(exactly = 1) { gameRepository.sendMomentSignal(gameId, uid, "end_q1") }
+    }
+
+    // ---- Settlement banner (DESIGN.md §7.1) --------------------------------
+
+    @Test
+    fun `a settled previous play produces a result banner, dismissible per play`() = runTest(dispatcher) {
+        val gameFlow = MutableStateFlow(game) // currentPlayId starts at "0001"
+        every { gameRepository.observeGame(gameId) } returns gameFlow
+        every { gameRepository.observePlay(gameId, "0001") } returns MutableStateFlow(
+            Play(state = PlayState.SETTLED, result = PlayResult(type = PlayType.RUN, bucket = "5+")),
+        )
+        every { gameRepository.observeOwnWagerRevisions(gameId, "0001", uid) } returns MutableStateFlow(
+            listOf(WagerRevision(playerUid = uid, typePick = PlayType.RUN, bucketPick = "5+")),
+        )
+        every { gameRepository.observeLedgerEntry(gameId, "0001", uid) } returns MutableStateFlow(
+            LedgerEntry(delta = 40, balanceAfter = 540, playerUid = uid, playId = "0001"),
+        )
+        // The now-current play ("0002") is open with no wager yet — from setUp()'s default stub.
+        every { gameRepository.observePlay(gameId, "0002") } returns MutableStateFlow(Play(state = PlayState.OPEN))
+        every { gameRepository.observeOwnWagerRevisions(gameId, "0002", uid) } returns MutableStateFlow(emptyList())
+
+        val viewModel = buildViewModel()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertNull(viewModel.uiState.value.resultBanner) // still on "0001" — no "previous" play yet
+
+        gameFlow.value = game.copy(currentPlayId = "0002") // settlement advances the game
+        dispatcher.scheduler.advanceUntilIdle()
+
+        val banner = viewModel.uiState.value.resultBanner
+        assertEquals("0001", banner?.playId)
+        assertEquals(PlayType.RUN, banner?.resultType)
+        assertEquals("5+", banner?.resultBucket)
+        assertTrue(banner!!.typeCorrect)
+        assertTrue(banner.resultCorrect)
+        assertEquals(40, banner.delta)
+        assertEquals(540, banner.newBalance)
+
+        viewModel.dismissResultBanner()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertNull(viewModel.uiState.value.resultBanner)
     }
 }

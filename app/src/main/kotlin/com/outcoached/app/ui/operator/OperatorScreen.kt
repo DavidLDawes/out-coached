@@ -15,13 +15,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.outcoached.app.data.model.BucketConfig
 import com.outcoached.app.data.model.PlayType
 import com.outcoached.app.ui.common.BucketGrid
@@ -29,7 +29,7 @@ import com.outcoached.app.ui.common.BucketGrid
 /** DESIGN.md §7.2 — one thumb, ~zero glances away from the radio. */
 @Composable
 fun OperatorScreen(viewModel: OperatorViewModel) {
-    val state by viewModel.uiState.collectAsState()
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showVoidConfirm by remember { mutableStateOf(false) }
     var showPeriodConfirm by remember { mutableStateOf<String?>(null) }
     var showUndoConfirm by remember { mutableStateOf(false) }

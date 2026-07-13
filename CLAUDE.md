@@ -9,13 +9,16 @@ of rules that must not be silently violated while implementing it.
 "Out-Coached" — a real-time Android app where players predict the next play of
 a football game (run/pass + a specific outcome bucket) and wager play-credits
 on it, while watching on TV or listening on radio. A human **operator** drives
-the game by signaling snaps and entering results. Backend is Firebase
-(Firestore + Cloud Functions + Auth). Phases 1–3 of DESIGN.md §9 are built and
-deployed (skeleton, settlement/money, leaderboards/FCM polish), plus a
-free-with-ads/one-time-premium monetization layer (DESIGN.md §10) not in the
-original build order. Remaining work is tracked in README.md's Status section
-(a live dry run, signed-release CI, and a couple of manual Play Console/
-Data-safety checks).
+the game by signaling snaps and entering results — or, for a crowd-run game
+(DESIGN.md §12), the crowd itself does via moment/snap signals and type/result
+reporting, with a role-gated **monitor** console (`ui/monitor/`) providing
+cross-game oversight (VOID/UNDO/cancel-hold). Backend is Firebase (Firestore +
+Cloud Functions + Auth). Phases 1–3 of DESIGN.md §9 are built and deployed
+(skeleton, settlement/money, leaderboards/FCM polish), plus the crowd-run
+client and a free-with-ads/one-time-premium monetization layer (DESIGN.md
+§10), neither in the original build order. Remaining work is tracked in
+README.md's Status section (a live dry run, signed-release CI, and a couple
+of manual Play Console/Data-safety checks).
 
 **Not real-money gambling.** Credits only, no cash-out. If that ever changes,
 stop and re-read DESIGN.md's legal note before touching the wagering code.
@@ -55,9 +58,10 @@ checked against this list.
    10 pass buckets in DESIGN.md §3.1 are a first guess pending play-testing.
    The client renders whatever bucket list is in `games/{gameId}.config.buckets`
    — never hardcode the bucket list in a screen or in settlement logic.
-8. **The operator cannot be a player-with-stakes in the same game.** Enforce
-   in rules: a uid in `operatorUids` may not hold a player doc with nonzero
-   stakes in that game.
+8. **The operator cannot be a player in the same game.** Enforced in
+   out-coached-backend's `firestore.rules`: a uid in `operatorUids` may not
+   create a `players` doc in that game at all (so it can't wager), regardless
+   of when `operatorUids` was last edited.
 
 ## Data model quick reference
 
@@ -96,6 +100,23 @@ if the boundary ever blurs, stop and re-read DESIGN.md §10.
 - Ad requests are gated on `ConsentManager.canRequestAds` (UMP/GDPR flow);
   don't call `AdsController.initialize` or load an ad ahead of that.
 
+## Crowd-run games and the monitor console (DESIGN.md §12)
+
+`crowd/` holds pure decision logic shared with the client's own gating
+(`CrowdMoments`) — the actual burst detection, vote tallying, and quorum
+math all live in out-coached-backend; this app only ever sends signals/
+reports and renders whatever state the backend has already decided.
+
+- `ui/monitor/` is a role-gated cross-game console (the `monitor` custom
+  claim), not a per-game screen — `MonitorViewModel` fans out one Firestore
+  play listener per live crowd game via `observeCrowdGames()`. Guard any new
+  per-game listener there against an empty `currentPlayId` (a scheduled
+  crowd game has no play yet, until the kickoff burst) the same way
+  Player/OperatorViewModel already do — this crashed the whole console once.
+- Monitor actions (VOID/UNDO/cancel-hold) hold no authority of their own;
+  they're thin wrappers around monitor-claim-gated Cloud Functions, same
+  spirit as rule #1 above.
+
 ## Build order (see DESIGN.md §9)
 
 1. ✅ Skeleton: schema + rules + operator play-state screen + player picks
@@ -114,9 +135,25 @@ has test coverage against the worked examples in DESIGN.md §4.3.
 ## Conventions
 
 - Kotlin + Jetpack Compose + MVVM on Android; min SDK ~26.
-- Firestore snapshot listeners for all real-time data — no polling.
+- Firestore snapshot listeners for all real-time data — no polling. Every
+  `GameRepository.observe*` flow is wrapped in `withListenerRetry` (capped
+  exponential backoff), so a transient Firestore error doesn't permanently
+  freeze a screen the way a bare `close(error)` used to.
 - Anonymous Firebase Auth by default; operator role is a custom claim plus
   membership in `games/{gameId}.operatorUids`.
+- **Observability:** route non-fatal failures through `util/Obs.kt`
+  (`Obs.warn` / `Obs.info`) instead of a bare `Log.*` call — it logs *and*
+  records to Crashlytics, so a failure on a device in the field is actually
+  visible, not just in that device's own logcat. Applies especially to
+  listener errors, billing, ad loads, and consent outcomes.
+- **Lifecycle-aware collection:** collect StateFlows in Compose with
+  `collectAsStateWithLifecycle()`, not plain `collectAsState()` — otherwise
+  Firestore listeners keep running (and billing/consent/ads keep reacting)
+  while the app is backgrounded.
+- `remember(key) { repository.observeX(key) }` a Flow before collecting it,
+  never call `observe*()` directly inline in a composable — `collectAsState`/
+  `collectAsStateWithLifecycle` key on the Flow *instance*, so a bare call
+  rebuilds (and re-subscribes) it on every recomposition.
 - Any change to the parimutuel formula, bucket lists, or lock-window default
   should update DESIGN.md alongside the code — it's the source of truth for
   *why*, this file is the source of truth for *the rules that must hold*.

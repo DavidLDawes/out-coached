@@ -57,8 +57,17 @@ class MonitorViewModel(
                 flowOf(emptyList())
             } else {
                 val perGame: List<Flow<MonitoredGame>> = games.map { gameWithId ->
-                    gameRepository.observePlay(gameWithId.gameId, gameWithId.game.currentPlayId)
-                        .map { play -> MonitoredGame(gameWithId, play) }
+                    val playId = gameWithId.game.currentPlayId
+                    // A scheduled crowd game has no play yet (currentPlayId is
+                    // "" until the kickoff burst) — observePlay would try to
+                    // open a document at an empty path and throw. Mirrors the
+                    // same guard in Player/OperatorViewModel.
+                    if (playId.isEmpty()) {
+                        flowOf(MonitoredGame(gameWithId, null))
+                    } else {
+                        gameRepository.observePlay(gameWithId.gameId, playId)
+                            .map { play -> MonitoredGame(gameWithId, play) }
+                    }
                 }
                 combine(perGame) { it.toList() }
             }

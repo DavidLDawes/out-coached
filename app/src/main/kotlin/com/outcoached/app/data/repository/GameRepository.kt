@@ -13,10 +13,32 @@ import com.outcoached.app.data.model.PlayState
 import com.outcoached.app.data.model.Player
 import com.outcoached.app.data.model.PlayerStats
 import com.outcoached.app.data.model.WagerRevision
+import com.outcoached.app.util.Obs
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.tasks.await
+
+private const val TAG = "GameRepository"
+
+/**
+ * A raw snapshot-listener Flow calls `close(error)` on any Firestore error
+ * (see the callbackFlows below), which — left alone — permanently cancels
+ * whatever `stateIn`/`combine` a ViewModel built on top of it. The screen
+ * then silently freezes on its last value: no crash, no error surfaced, no
+ * way to recover short of navigating away and back. Retry with capped
+ * exponential backoff instead, logging every attempt (including to
+ * Crashlytics) so a transient blip is recoverable and a persistent one is
+ * at least visible.
+ */
+private fun <T> Flow<T>.withListenerRetry(tag: String): Flow<T> = retryWhen { cause, attempt ->
+    val delayMillis = (1_000L shl attempt.toInt().coerceAtMost(5)).coerceAtMost(30_000L)
+    Obs.warn(TAG, "$tag: listener failed (attempt ${attempt + 1}), retrying in ${delayMillis}ms", cause)
+    delay(delayMillis)
+    true
+}
 
 /**
  * All reads are snapshot listeners (Flow-wrapped) per CLAUDE.md conventions
@@ -47,7 +69,7 @@ class GameRepository(
             trySend(snapshot?.toObject(Game::class.java))
         }
         awaitClose { registration.remove() }
-    }
+    }.withListenerRetry("observeGame($gameId)")
 
     fun observePlay(gameId: String, playId: String): Flow<Play?> = callbackFlow {
         val registration = playDoc(gameId, playId).addSnapshotListener { snapshot, error ->
@@ -58,7 +80,7 @@ class GameRepository(
             trySend(snapshot?.toObject(Play::class.java))
         }
         awaitClose { registration.remove() }
-    }
+    }.withListenerRetry("observePlay($gameId, $playId)")
 
     fun observePlayer(gameId: String, uid: String): Flow<Player?> = callbackFlow {
         val registration = playerDoc(gameId, uid).addSnapshotListener { snapshot, error ->
@@ -69,7 +91,7 @@ class GameRepository(
             trySend(snapshot?.toObject(Player::class.java))
         }
         awaitClose { registration.remove() }
-    }
+    }.withListenerRetry("observePlayer($gameId, $uid)")
 
     fun observeLeaderboard(gameId: String): Flow<Leaderboard?> = callbackFlow {
         val registration = gameDoc(gameId).collection("public").document("leaderboard")
@@ -81,7 +103,7 @@ class GameRepository(
                 trySend(snapshot?.toObject(Leaderboard::class.java))
             }
         awaitClose { registration.remove() }
-    }
+    }.withListenerRetry("observeLeaderboard($gameId)")
 
     /** My-own latest wager revisions on a play, newest first — for the pick chip and history screen. */
     fun observeOwnWagerRevisions(gameId: String, playId: String, uid: String): Flow<List<WagerRevision>> =
@@ -97,7 +119,7 @@ class GameRepository(
                     trySend(snapshot?.toObjects(WagerRevision::class.java) ?: emptyList())
                 }
             awaitClose { registration.remove() }
-        }
+        }.withListenerRetry("observeOwnWagerRevisions($gameId, $playId, $uid)")
 
     /** My ledger entry for a specific play, if settlement has reached it yet — for the result banner (DESIGN.md §7.1). */
     fun observeLedgerEntry(gameId: String, playId: String, uid: String): Flow<LedgerEntry?> = callbackFlow {
@@ -110,7 +132,7 @@ class GameRepository(
                 trySend(snapshot?.toObject(LedgerEntry::class.java))
             }
         awaitClose { registration.remove() }
-    }
+    }.withListenerRetry("observeLedgerEntry($gameId, $playId, $uid)")
 
     /**
      * Joining a game creates the player's own doc, seeded at the game's
@@ -152,10 +174,6 @@ class GameRepository(
 
     suspend fun setPeriod(gameId: String, period: String) {
         gameDoc(gameId).update("period", period).await()
-    }
-
-    suspend fun setGameStatus(gameId: String, status: String) {
-        gameDoc(gameId).update("status", status).await()
     }
 
     suspend fun snap(gameId: String, playId: String) {
@@ -218,10 +236,15 @@ class GameRepository(
         playDoc(gameId, playId).collection("reports").add(report).await()
     }
 
-    /** §12.9 — monitor console: every crowd-run game, for the cross-game list. */
+    /**
+     * §12.9 — monitor console: every crowd-run game, for the cross-game list.
+     * Capped at 25 — this is a human-scale console for one person on duty,
+     * not a paginated admin table.
+     */
     fun observeCrowdGames(): Flow<List<GameWithId>> = callbackFlow {
         val registration = db.collection("games")
             .whereIn("config.crowdMode", listOf("shadow", "live"))
+            .limit(25)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     close(error)
@@ -233,7 +256,7 @@ class GameRepository(
                 trySend(games)
             }
         awaitClose { registration.remove() }
-    }
+    }.withListenerRetry("observeCrowdGames()")
 
     /** §12.9 — monitor-only: cancel a pending end_game/start_ot grace hold. */
     suspend fun cancelHold(gameId: String) {

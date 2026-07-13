@@ -63,6 +63,16 @@ android {
         compose = true
     }
 
+    lint {
+        // local.properties is gitignored and machine-generated (by Android
+        // Studio / the SDK manager), never committed or present on CI — this
+        // check only exists to flag a Windows dev machine's own SDK path,
+        // with zero bearing on code quality. Without this, `./gradlew lint`
+        // fails on every Windows contributor's machine for a file lint
+        // shouldn't be looking at in the first place.
+        disable += "PropertyEscape"
+    }
+
     // Plain JVM unit tests (no Robolectric) hit unmocked android.jar stubs
     // like android.util.Log — without this, Log.e()/Log.d() throw instead of
     // no-op'ing, silently swallowing whatever ran after them (e.g. an
@@ -97,6 +107,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.navigation.compose)
 

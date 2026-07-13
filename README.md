@@ -68,17 +68,32 @@ backend). Kotlin + Jetpack Compose app in `app/`; the Firebase backend
 What exists: data models, Firestore repository wiring, player pick screen,
 operator SNAP/result-entry/void/period-marker screen, leaderboard screen,
 join-game flow, settlement/void/undo (backend), FCM game-live notifications
-and result banners, and a free-with-ads / one-time-premium monetization
-layer (AdMob banner + break-only interstitials, Play Billing "remove ads"
-purchase, UMP consent flow) — see DESIGN.md §10. The app runs against the
-live `out-coached` Firebase project; `app/google-services.json` is
+and result banners, a free-with-ads / one-time-premium monetization layer
+(AdMob banner + break-only interstitials, Play Billing "remove ads" purchase,
+UMP consent flow) — see DESIGN.md §10 — and the crowd-run client (DESIGN.md
+§12): moment/snap signal buttons, type/result reporting, and a role-gated
+monitor console (`ui/monitor/`) for cross-game VOID/UNDO/cancel-hold, backed
+by the same-named Cloud Functions in out-coached-backend. Crashlytics is
+wired for both automatic crash reporting and manual non-fatal recording (see
+`util/Obs.kt` — route observability through it rather than a bare `Log.*`
+call on any listener, billing, ads, or consent failure). The app runs against
+the live `out-coached` Firebase project; `app/google-services.json` is
 gitignored (see out-coached-backend's README for emulator-based local dev).
+
+## Build & test
+
+```
+./gradlew lintDebug testDebugUnitTest assembleDebug
+```
+
+CI copies `app/google-services.json.ci` (a placeholder) over the real,
+gitignored `app/google-services.json` before building — see
+`.github/workflows/ci.yml`. The same three tasks run in CI on every PR.
 
 **Remaining:** see DESIGN.md **§11 (Remaining work)** for the full, kept-current
 list — Play Console setup gates, verifying ads/consent against the real
 account rather than debug, instrumenting the live dry run as a data-collection
-exercise, keystore backup, Crashlytics, and game/operator provisioning
-tooling. Also: signed-release build/CI for the Android app isn't set up yet
-(CI currently only builds and tests debug), and the known scoring gap in
-DESIGN.md §8 ("fewest wrong" rewards skipping plays) is deferred pending
-longer games.
+exercise, keystore backup, and game/operator provisioning tooling. Also:
+signed-release build/CI for the Android app isn't set up yet (CI currently
+only builds and tests debug), and the known scoring gap in DESIGN.md §8
+("fewest wrong" rewards skipping plays) is deferred pending longer games.

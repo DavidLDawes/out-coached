@@ -10,6 +10,7 @@ import com.outcoached.app.data.model.Play
 import com.outcoached.app.data.model.PlayState
 import com.outcoached.app.data.model.PlayType
 import com.outcoached.app.data.model.Player
+import com.outcoached.app.data.model.WagerRevision
 import com.outcoached.app.data.repository.AuthRepository
 import com.outcoached.app.data.repository.GameRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -49,6 +50,10 @@ data class PlayerUiState(
     val isSubmitting: Boolean = false,
     val error: String? = null,
     val resultBanner: ResultBanner? = null,
+    // DESIGN.md §4.4: the player's own latest wager revision on the *current*
+    // play, if any — stakes deduct at settlement, not at placement, so this
+    // hasn't left `player.balance` yet but is no less committed.
+    val currentWager: WagerRevision? = null,
     // §12.3 — the player's own current crowd reports (local echo; the vote
     // itself is tallied server-side from the append-only reports).
     val reportedType: String? = null,
@@ -58,8 +63,9 @@ data class PlayerUiState(
         get() = if (selectedType == PlayType.RUN) game?.config?.buckets?.run.orEmpty()
         else game?.config?.buckets?.pass.orEmpty()
 
+    /** CLAUDE.md rule #6: available = balance − pending stakes, so the UI can't visually double-spend. */
     val availableToStake: Long
-        get() = player?.balance ?: 0 // reserved-pending-stake display refinement comes with §4.4 wiring
+        get() = (player?.balance ?: 0) - ((currentWager?.typeStake ?: 0) + (currentWager?.resultStake ?: 0))
 
     /** §12 — whether this game shows the crowd signal/reporting surfaces at all. */
     val isCrowdRun: Boolean
@@ -109,6 +115,17 @@ class PlayerViewModel(
         gameRepository.observePlayer(gameId, uid)
     } ?: flowOf(null)
 
+    /** DESIGN.md §4.4 — this player's own latest wager on the *current* play, for availableToStake. */
+    private val currentWagerFlow: Flow<WagerRevision?> = authRepository.currentUid?.let { uid ->
+        currentPlayIdFlow.flatMapLatest { playId ->
+            if (playId.isNullOrEmpty()) {
+                flowOf(null)
+            } else {
+                gameRepository.observeOwnWagerRevisions(gameId, playId, uid).map { it.firstOrNull() }
+            }
+        }
+    } ?: flowOf(null)
+
     /** The play the client was watching immediately before currentPlayId last advanced. */
     private val previousPlayIdFlow = currentPlayIdFlow
         .scan(null as String? to null as String?) { (_, prevCurrent), newCurrent -> prevCurrent to newCurrent }
@@ -128,6 +145,7 @@ class PlayerViewModel(
                     val result = play?.result
                     val wager = revisions.firstOrNull() // newest-first, per observeOwnWagerRevisions
                     if (play?.state == PlayState.SETTLED && result != null && wager != null && ledger != null) {
+                        Log.d(TAG, "Settlement banner ready for play $prevPlayId (delta=${ledger.delta})")
                         ResultBanner(
                             playId = prevPlayId,
                             resultType = result.type,
@@ -145,7 +163,9 @@ class PlayerViewModel(
         }
     } ?: flowOf(null)
 
-    private val coreFlow = combine(gameFlow, playFlow, playerFlow) { game, play, player -> Triple(game, play, player) }
+    private val coreFlow = combine(gameFlow, playFlow, playerFlow, currentWagerFlow) { game, play, player, wager ->
+        CoreState(game, play, player, wager)
+    }
     private val inputsFlow = combine(selection, stake, isSubmitting, error) { sel, st, submitting, err ->
         PickInputs(sel.first, sel.second, st, submitting, err)
     }
@@ -159,24 +179,31 @@ class PlayerViewModel(
         bannerAndDismissFlow,
         crowdReports,
     ) { core, inputs, banner, reports ->
-        val (game, play, player) = core
         // Reports echo only for the play they were made on — a new play
         // resets the reporting surface.
-        val reportsApply = reports.playId != null && reports.playId == game?.currentPlayId
+        val reportsApply = reports.playId != null && reports.playId == core.game?.currentPlayId
         PlayerUiState(
-            game = game,
-            play = play,
-            player = player,
+            game = core.game,
+            play = core.play,
+            player = core.player,
             selectedType = inputs.type,
             selectedBucket = inputs.bucket,
             stake = inputs.stake,
             isSubmitting = inputs.isSubmitting,
             error = inputs.error,
             resultBanner = banner,
+            currentWager = core.currentWager,
             reportedType = if (reportsApply) reports.reportedType else null,
             reportedBucket = if (reportsApply) reports.reportedBucket else null,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PlayerUiState())
+
+    private data class CoreState(
+        val game: Game?,
+        val play: Play?,
+        val player: Player?,
+        val currentWager: WagerRevision?,
+    )
 
     private data class PickInputs(
         val type: String,
@@ -209,7 +236,10 @@ class PlayerViewModel(
     }
 
     fun dismissResultBanner() {
-        uiState.value.resultBanner?.let { dismissedBannerPlayId.value = it.playId }
+        uiState.value.resultBanner?.let {
+            Log.d(TAG, "Settlement banner dismissed for play ${it.playId}")
+            dismissedBannerPlayId.value = it.playId
+        }
     }
 
     fun submitPick() {

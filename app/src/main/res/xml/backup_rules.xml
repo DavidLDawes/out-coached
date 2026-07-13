@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- API 23-30 backup path. The premium-entitlement cache is a mirror of
+     Play Billing state (PremiumRepository), authoritative source is Play,
+     not this device — restoring it onto a different Play account would
+     transiently show premium until the next billing refresh corrects it. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="premium.xml" />
+</full-backup-content>

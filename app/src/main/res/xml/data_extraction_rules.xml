@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- API 31+ backup path (supersedes backup_rules.xml on those devices, which
+     stays for API 23-30). Same reasoning: the premium cache mirrors Play
+     Billing state and shouldn't ride along in a cloud backup or device
+     transfer to a different account. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="premium.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="premium.xml" />
+    </device-transfer>
+</data-extraction-rules>
