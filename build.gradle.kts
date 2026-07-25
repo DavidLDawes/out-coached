@@ -5,8 +5,8 @@
 // "first patched" versions; prune entries when plugin upgrades obsolete them.
 buildscript {
     dependencies {
-        classpath("org.bouncycastle:bcprov-jdk18on:1.84")
-        classpath("org.bouncycastle:bcpkix-jdk18on:1.84")
+        classpath("org.bouncycastle:bcprov-jdk18on:1.85")
+        classpath("org.bouncycastle:bcpkix-jdk18on:1.85")
         classpath("org.bitbucket.b_c:jose4j:0.9.6")
         classpath("org.jdom:jdom2:2.0.6.1")
         classpath("org.apache.commons:commons-lang3:3.20.0")
