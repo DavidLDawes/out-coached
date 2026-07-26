@@ -90,15 +90,18 @@ android {
 
 // AGP's internal test-platform tooling resolves netty 4.1.93/4.1.110 in
 // project configurations (build/test-time only — netty never ships in the
-// APK), tripping ~22 Dependabot CVE alerts. Rewrite every 4.1.x-line netty
+// APK), tripping Dependabot CVE alerts. Rewrite every 4.1.x-line netty
 // request to a patched release; the version guard leaves differently
 // versioned netty artifacts (e.g. netty-tcnative 2.0.x) alone. Prune when an
 // AGP upgrade catches up.
 configurations.all {
     resolutionStrategy.eachDependency {
         if (requested.group == "io.netty" && requested.version?.startsWith("4.1.") == true) {
-            useVersion("4.1.135.Final")
-            because("Dependabot: netty CVEs patched by 4.1.133–4.1.135")
+            useVersion("4.1.136.Final")
+            because("Dependabot: netty CVEs patched by 4.1.136 (GHSA-gcjf-9mgh-3p7g, " +
+                "GHSA-558v-64gr-wgg4, GHSA-c69g-56f8-xwqj, GHSA-q4f6-jm68-57ww, " +
+                "GHSA-4mp9-239f-g9hg, GHSA-6cqp-g7gg-8hr5, GHSA-jppx-w49h-x2qq, " +
+                "GHSA-mvh2-crg5-v77c, GHSA-6jqx-86gh-f27w)")
         }
     }
 }
