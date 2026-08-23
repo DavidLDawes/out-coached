@@ -97,11 +97,11 @@ android {
 configurations.all {
     resolutionStrategy.eachDependency {
         if (requested.group == "io.netty" && requested.version?.startsWith("4.1.") == true) {
-            useVersion("4.1.136.Final")
-            because("Dependabot: netty CVEs patched by 4.1.136 (GHSA-gcjf-9mgh-3p7g, " +
+            useVersion("4.1.137.Final")
+            because("Dependabot: netty CVEs patched by 4.1.137 (GHSA-gcjf-9mgh-3p7g, " +
                 "GHSA-558v-64gr-wgg4, GHSA-c69g-56f8-xwqj, GHSA-q4f6-jm68-57ww, " +
                 "GHSA-4mp9-239f-g9hg, GHSA-6cqp-g7gg-8hr5, GHSA-jppx-w49h-x2qq, " +
-                "GHSA-mvh2-crg5-v77c, GHSA-6jqx-86gh-f27w)")
+                "GHSA-mvh2-crg5-v77c, GHSA-6jqx-86gh-f27w, GHSA-8c42-7qj2-3j46)")
         }
     }
 }
