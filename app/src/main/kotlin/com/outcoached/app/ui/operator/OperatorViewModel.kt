@@ -5,10 +5,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.outcoached.app.data.model.Game
+import com.outcoached.app.data.model.GameStatus
 import com.outcoached.app.data.model.Play
 import com.outcoached.app.data.model.PlayResult
 import com.outcoached.app.data.model.PlayState
 import com.outcoached.app.data.repository.GameRepository
+import com.outcoached.app.crowd.CrowdMoments
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -28,6 +30,9 @@ data class OperatorUiState(
     val error: String? = null,
 ) {
     val canSnap: Boolean get() = play?.state == PlayState.OPEN
+
+    /** §12.10 — crowd-run games start "scheduled"; this is the only pre-kickoff operator action. */
+    val awaitingKickoff: Boolean get() = game?.isCrowdRun == true && game.status == GameStatus.SCHEDULED
     val awaitingResult: Boolean get() = play?.state == PlayState.LOCKED && play.result == null
 
     /**
@@ -85,6 +90,11 @@ class OperatorViewModel(
                     error.value = it.message
                 }
         }
+    }
+
+    /** §7.2/§12.10 — operator's own KICKOFF button: immediate, no crowd quorum, no confirmation. */
+    fun forceKickoff() {
+        launchOperatorAction("forceKickoff") { gameRepository.operatorForceMoment(gameId, CrowdMoments.KICKOFF) }
     }
 
     fun snap() {

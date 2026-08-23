@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -26,12 +28,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.outcoached.app.ads.AdsController
 import com.outcoached.app.crowd.CrowdMoments
+import com.outcoached.app.data.model.GameStatus
 import com.outcoached.app.data.model.PlayState
 import com.outcoached.app.data.model.PlayType
 import com.outcoached.app.ui.common.BucketGrid
@@ -51,6 +56,11 @@ fun PlayerScreen(viewModel: PlayerViewModel) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                // The ad banner (and, before kickoff, nothing) share the
+                // bottom bar with this content — on a tall play (crowd
+                // controls + reporting expanded) that can leave less room
+                // than the content needs. Scroll rather than clip/obscure.
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -68,38 +78,70 @@ fun PlayerScreen(viewModel: PlayerViewModel) {
                 }
             }
 
-            StatusStrip(
-                playId = state.game?.currentPlayId.orEmpty(),
-                playState = state.play?.state ?: PlayState.OPEN,
-                balance = state.player?.balance ?: 0,
-                availableToStake = state.availableToStake,
-            )
+            // §12.10 — nothing wagerable until kickoff: a crowd-run game
+            // starts "scheduled" with no play document yet, so the wager
+            // picker below would just sit disabled and confusing. Show a
+            // single clear call to action instead.
+            if (state.game?.status == GameStatus.SCHEDULED) {
+                PreKickoffCard(onKickoff = { viewModel.sendMomentSignal(CrowdMoments.KICKOFF) })
+            } else {
+                StatusStrip(
+                    playId = state.game?.currentPlayId.orEmpty(),
+                    playState = state.play?.state ?: PlayState.OPEN,
+                    balance = state.player?.balance ?: 0,
+                    availableToStake = state.availableToStake,
+                )
 
-            TypeSelector(selected = state.selectedType, onSelect = viewModel::selectType)
+                TypeSelector(selected = state.selectedType, onSelect = viewModel::selectType)
 
-            BucketGrid(
-                buckets = state.availableBuckets,
-                selected = state.selectedBucket,
-                onSelect = viewModel::selectBucket,
-                enabled = state.play?.state == PlayState.OPEN,
-            )
+                BucketGrid(
+                    buckets = state.availableBuckets,
+                    selected = state.selectedBucket,
+                    onSelect = viewModel::selectBucket,
+                    enabled = state.play?.state == PlayState.OPEN,
+                )
 
-            StakeRow(stake = state.stake, onStakeChange = viewModel::setStake)
+                StakeRow(stake = state.stake, onStakeChange = viewModel::setStake)
 
-            Button(
-                onClick = viewModel::submitPick,
-                enabled = state.selectedBucket != null &&
-                    state.play?.state == PlayState.OPEN &&
-                    !state.isSubmitting,
-            ) {
-                Text(if (state.isSubmitting) "Submitting…" else "Lock in pick")
-            }
+                Button(
+                    onClick = viewModel::submitPick,
+                    enabled = state.selectedBucket != null &&
+                        state.play?.state == PlayState.OPEN &&
+                        !state.isSubmitting,
+                ) {
+                    Text(if (state.isSubmitting) "Submitting…" else "Lock in pick")
+                }
 
-            if (state.isCrowdRun) {
-                CrowdControls(state, viewModel)
+                if (state.isCrowdRun) {
+                    CrowdControls(state, viewModel)
+                }
             }
 
             state.error?.let { Text("Error: $it") }
+        }
+    }
+}
+
+/**
+ * DESIGN.md §12.10 — pre-kickoff lobby state: nothing is wagerable yet, so
+ * this replaces the whole wager picker with one unmissable call to action
+ * rather than the small KICKOFF entry the CrowdControls moments row would
+ * otherwise render for it.
+ */
+@Composable
+private fun PreKickoffCard(onKickoff: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text("Waiting for kickoff", style = MaterialTheme.typography.titleLarge)
+        Text("Wagers open once the ball is live.")
+        Button(
+            onClick = onKickoff,
+            modifier = Modifier.fillMaxWidth().height(120.dp),
+        ) {
+            Text("KICKOFF", style = MaterialTheme.typography.headlineMedium)
         }
     }
 }
