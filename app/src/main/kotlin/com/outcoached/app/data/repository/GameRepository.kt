@@ -269,6 +269,18 @@ class GameRepository(
             .call(mapOf("gameId" to gameId, "playId" to playId))
             .await()
     }
+
+    /**
+     * §7.2/§12.10 — operator console: force a moment (currently just
+     * KICKOFF) immediately. Operator authority, not a crowd vote — bypasses
+     * burst quorum the same way SNAP/result-entry are direct operator
+     * actions rather than crowd-tallied ones.
+     */
+    suspend fun operatorForceMoment(gameId: String, momentType: String) {
+        functions.getHttpsCallable("operatorForceMoment")
+            .call(mapOf("gameId" to gameId, "momentType" to momentType))
+            .await()
+    }
 }
 
 data class GameWithId(val gameId: String, val game: Game)

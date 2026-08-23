@@ -44,14 +44,28 @@ fun OperatorScreen(viewModel: OperatorViewModel) {
         ) {
             Text("Play ${state.game?.currentPlayId.orEmpty()} — ${state.play?.state.orEmpty()}")
 
-            Button(
-                onClick = viewModel::snap,
-                enabled = state.canSnap,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(160.dp),
-            ) {
-                Text("SNAP", style = androidx.compose.material3.MaterialTheme.typography.displaySmall)
+            // §12.10 — crowd-run games start "scheduled"; the operator can force
+            // kickoff immediately here instead of waiting on crowd quorum. No
+            // confirmation dialog — same immediacy as SNAP.
+            if (state.awaitingKickoff) {
+                Button(
+                    onClick = viewModel::forceKickoff,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(160.dp),
+                ) {
+                    Text("KICKOFF", style = androidx.compose.material3.MaterialTheme.typography.displaySmall)
+                }
+            } else {
+                Button(
+                    onClick = viewModel::snap,
+                    enabled = state.canSnap,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(160.dp),
+                ) {
+                    Text("SNAP", style = androidx.compose.material3.MaterialTheme.typography.displaySmall)
+                }
             }
 
             if (state.awaitingResult) {

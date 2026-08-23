@@ -96,8 +96,13 @@ fun GameHomeScreen(gameId: String) {
 
     Scaffold(
         bottomBar = {
+            // Ads never show on the operator console — it's a working tool
+            // an operator is watching one-thumb during a live broadcast,
+            // not a screen to monetize, and every pixel there is load-bearing.
+            val backStackEntry by navController.currentBackStackEntryAsState()
+            val onOperatorTab = backStackEntry?.destination?.route == "operator"
             Column {
-                AdBanner()
+                if (!onOperatorTab) AdBanner()
                 GameBottomBar(navController, isOperator)
             }
         },

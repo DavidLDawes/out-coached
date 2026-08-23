@@ -14,9 +14,17 @@
         android:label="@string/app_name"
         android:theme="@style/Theme.OutCoached">
 
+        <!-- configChanges: without this, any config change (rotation being
+             the likeliest mid-session on a handheld phone) makes the OS
+             destroy-and-relaunch the Activity, and PhoneWindow's decor
+             recreation on that relaunch path throws "Window couldn't find
+             content container view" from setContent — Compose otherwise
+             handles all of these via LocalConfiguration recomposition, so
+             there's nothing else to do here. -->
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode|density">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
