@@ -8,6 +8,8 @@ on:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
 
@@ -16,7 +18,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # Submits the *resolved* dependency graph (incl. buildscript-classpath
+      # pins that override plugins' transitive requests) so GitHub's
+      # Dependabot alerts reflect what the build actually resolves, instead
+      # of going stale between manual graph refreshes.
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          dependency-graph: generate-and-submit
 
       - name: Placeholder google-services.json
         run: cp app/google-services.json.ci app/google-services.json
