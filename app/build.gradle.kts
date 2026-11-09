@@ -103,6 +103,15 @@ configurations.all {
                 "GHSA-4mp9-239f-g9hg, GHSA-6cqp-g7gg-8hr5, GHSA-jppx-w49h-x2qq, " +
                 "GHSA-mvh2-crg5-v77c, GHSA-6jqx-86gh-f27w, GHSA-8c42-7qj2-3j46)")
         }
+        // Unlike netty, Guava DOES ship in the APK: Firestore's gRPC stack
+        // pulls 33.6.0-android onto the runtime classpath (lint/test tooling
+        // separately resolves 33.4.0-jre). Keep each request's flavor. Prune
+        // once Firestore/gRPC and AGP depend on >= 33.7.2 themselves.
+        if (requested.group == "com.google.guava" && requested.name == "guava") {
+            val flavor = if (requested.version?.endsWith("-android") == true) "android" else "jre"
+            useVersion("33.7.2-$flavor")
+            because("Dependabot: GHSA-xxph-c9ww-hj94 (CVE-2026-102554) patched in 33.7.2")
+        }
     }
 }
 
