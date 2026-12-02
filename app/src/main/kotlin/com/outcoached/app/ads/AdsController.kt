@@ -2,6 +2,8 @@ package com.outcoached.app.ads
 
 import android.app.Activity
 import android.content.Context
+import android.os.SystemClock
+import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AgeRestrictedTreatment
 import com.google.android.gms.ads.FullScreenContentCallback
@@ -27,7 +29,16 @@ object AdsController {
     // that assumption is ever wrong, at negligible cost.
     @Volatile private var initialized = false
     @Volatile private var interstitial: InterstitialAd? = null
+    @Volatile private var interstitialLoadedAt = 0L
     @Volatile private var loading = false
+
+    /**
+     * AdMob interstitials expire about an hour after loading, and the gaps
+     * between breaks (kickoff to End Q1, End Q1 to Half) can come close to
+     * that. Reload a little before expiry instead of showing a stale ad,
+     * which would fail.
+     */
+    private const val INTERSTITIAL_MAX_AGE_MILLIS = 55 * 60_000L
 
     private val isPremium get() = AppContainer.premiumRepository.isPremium.value
 
@@ -46,9 +57,13 @@ object AdsController {
     }
 
     fun preloadInterstitial(context: Context) {
+        if (interstitial != null && isExpired()) {
+            Obs.info(TAG, "Dropping an expired preloaded interstitial")
+            interstitial = null
+        }
         if (isPremium || !ConsentManager.canRequestAds.value || loading || interstitial != null) return
-        // Covers entitlement flipping premium→free after a refund, where the
-        // premium-skipped Application.onCreate init never ran.
+        // Covers entitlement flipping premium→free after a refund: MainActivity
+        // skips init for users who were premium at launch.
         initialize(context)
         loading = true
         InterstitialAd.load(
@@ -59,6 +74,7 @@ object AdsController {
                 override fun onAdLoaded(ad: InterstitialAd) {
                     loading = false
                     interstitial = ad
+                    interstitialLoadedAt = SystemClock.elapsedRealtime()
                 }
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
@@ -79,17 +95,25 @@ object AdsController {
      * blocks waiting for a load — a late interstitial would collide with
      * play resuming, which is worse than showing nothing.
      */
+    private fun isExpired() = SystemClock.elapsedRealtime() - interstitialLoadedAt > INTERSTITIAL_MAX_AGE_MILLIS
+
     fun showInterstitialIfReady(activity: Activity) {
         if (isPremium) return
-        val ad = interstitial
+        val ad = interstitial?.takeUnless { isExpired() }
         if (ad == null) {
+            interstitial = null
             preloadInterstitial(activity)
             return
         }
         interstitial = null
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdDismissedFullScreenContent() {
-                preloadInterstitial(activity)
+                preloadInterstitial(activity.applicationContext)
+            }
+
+            override fun onAdFailedToShowFullScreenContent(error: AdError) {
+                Obs.warn(TAG, "Interstitial failed to show: ${error.message} (code ${error.code})")
+                preloadInterstitial(activity.applicationContext)
             }
         }
         ad.show(activity)

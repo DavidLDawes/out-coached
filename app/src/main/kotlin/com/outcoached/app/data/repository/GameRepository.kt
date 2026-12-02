@@ -4,7 +4,9 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.messaging.FirebaseMessaging
+import com.outcoached.app.data.model.CrowdMode
 import com.outcoached.app.data.model.Game
+import com.outcoached.app.data.model.GameStatus
 import com.outcoached.app.data.model.Leaderboard
 import com.outcoached.app.data.model.LedgerEntry
 import com.outcoached.app.data.model.Play
@@ -15,30 +17,11 @@ import com.outcoached.app.data.model.PlayerStats
 import com.outcoached.app.data.model.WagerRevision
 import com.outcoached.app.util.Obs
 import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.tasks.await
 
 private const val TAG = "GameRepository"
-
-/**
- * A raw snapshot-listener Flow calls `close(error)` on any Firestore error
- * (see the callbackFlows below), which — left alone — permanently cancels
- * whatever `stateIn`/`combine` a ViewModel built on top of it. The screen
- * then silently freezes on its last value: no crash, no error surfaced, no
- * way to recover short of navigating away and back. Retry with capped
- * exponential backoff instead, logging every attempt (including to
- * Crashlytics) so a transient blip is recoverable and a persistent one is
- * at least visible.
- */
-private fun <T> Flow<T>.withListenerRetry(tag: String): Flow<T> = retryWhen { cause, attempt ->
-    val delayMillis = (1_000L shl attempt.toInt().coerceAtMost(5)).coerceAtMost(30_000L)
-    Obs.warn(TAG, "$tag: listener failed (attempt ${attempt + 1}), retrying in ${delayMillis}ms", cause)
-    delay(delayMillis)
-    true
-}
 
 /**
  * All reads are snapshot listeners (Flow-wrapped) per CLAUDE.md conventions
@@ -134,16 +117,46 @@ class GameRepository(
         awaitClose { registration.remove() }
     }.withListenerRetry("observeLedgerEntry($gameId, $playId, $uid)")
 
+    /** One-shot read of a game doc (null if it doesn't exist) — for flows that need an answer, not a stream. */
+    suspend fun getGame(gameId: String): Game? =
+        gameDoc(gameId).get().await().toObject(Game::class.java)
+
     /**
      * Joining a game creates the player's own doc, seeded at the game's
      * grubstake (rules-enforced), and subscribes to the game's FCM topic so
      * the "game is live" ping (DESIGN.md §5.1/§9 step 3) reaches this device.
+     *
+     * Idempotent: rejoining a game this uid already belongs to (app restart,
+     * navigating back to the Join screen) must NOT write the player doc
+     * again. A `set()` on an existing doc is an *update*, and firestore.rules
+     * only allows updates that leave balance and stats untouched, so once a
+     * play had settled, the old unconditional set() got PERMISSION_DENIED
+     * and locked the player out of their own game.
+     *
+     * @return true if this call created the player doc, false if it already existed.
      */
-    suspend fun joinGame(gameId: String, uid: String, displayName: String, grubstake: Long) {
-        val player = Player(displayName = displayName, balance = grubstake, stats = PlayerStats())
-        playerDoc(gameId, uid).set(player).await()
-        messaging.subscribeToTopic("game_$gameId").await()
+    suspend fun joinGame(gameId: String, uid: String, displayName: String, grubstake: Long): Boolean {
+        val doc = playerDoc(gameId, uid)
+        val created = if (doc.get().await().exists()) {
+            false
+        } else {
+            doc.set(Player(displayName = displayName, balance = grubstake, stats = PlayerStats())).await()
+            true
+        }
+        // Best-effort: a missing game-live ping is not a failed join, and
+        // failing here after the doc write used to strand the player.
+        runCatching { messaging.subscribeToTopic(topicFor(gameId)).await() }
+            .onFailure { Obs.warn(TAG, "FCM subscribe failed for game $gameId", it) }
+        return created
     }
+
+    /** Drops the game's FCM topic once it's over, so finished games don't accumulate subscriptions. */
+    suspend fun leaveGameNotifications(gameId: String) {
+        runCatching { messaging.unsubscribeFromTopic(topicFor(gameId)).await() }
+            .onFailure { Obs.warn(TAG, "FCM unsubscribe failed for game $gameId", it) }
+    }
+
+    private fun topicFor(gameId: String) = "game_$gameId"
 
     /** Writes a new wager revision. This is a pick or a pick change — never an update. */
     suspend fun placeWager(
@@ -237,21 +250,30 @@ class GameRepository(
     }
 
     /**
-     * §12.9 — monitor console: every crowd-run game, for the cross-game list.
-     * Capped at 25 — this is a human-scale console for one person on duty,
-     * not a paginated admin table.
+     * §12.9 — monitor console: every crowd-run game that isn't over yet,
+     * for the cross-game list. The query filters on status (single-field
+     * index, no composite index needed) and crowdMode is filtered here:
+     * filtering only on crowdMode matched every crowd game ever created,
+     * `final` ones included, so once 25 existed `limit` could silently drop
+     * a live game from the console. Non-final games are few at any one
+     * time; the cap is a safety net, not a page size.
      */
     fun observeCrowdGames(): Flow<List<GameWithId>> = callbackFlow {
         val registration = db.collection("games")
-            .whereIn("config.crowdMode", listOf("shadow", "live"))
-            .limit(25)
+            .whereIn("status", listOf(GameStatus.SCHEDULED, GameStatus.LIVE, GameStatus.HALFTIME))
+            .limit(MONITOR_QUERY_LIMIT)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     close(error)
                     return@addSnapshotListener
                 }
                 val games = snapshot?.documents.orEmpty().mapNotNull { doc ->
-                    doc.toObject(Game::class.java)?.let { GameWithId(doc.id, it) }
+                    doc.toObject(Game::class.java)
+                        ?.takeIf { it.config.crowdMode != CrowdMode.OFF }
+                        ?.let { GameWithId(doc.id, it) }
+                }.sortedBy { it.gameId }
+                if (snapshot != null && snapshot.size() >= MONITOR_QUERY_LIMIT) {
+                    Obs.breadcrumb(TAG, "observeCrowdGames hit its $MONITOR_QUERY_LIMIT-game cap; some games may be missing")
                 }
                 trySend(games)
             }
@@ -282,5 +304,7 @@ class GameRepository(
             .await()
     }
 }
+
+private const val MONITOR_QUERY_LIMIT = 100L
 
 data class GameWithId(val gameId: String, val game: Game)

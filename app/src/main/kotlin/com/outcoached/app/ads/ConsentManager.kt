@@ -29,12 +29,16 @@ object ConsentManager {
     private val _privacyOptionsRequired = MutableStateFlow(false)
     val privacyOptionsRequired: StateFlow<Boolean> = _privacyOptionsRequired
 
+    /** The latest gatherConsent caller's callback, reused when the privacy-options form changes consent. */
+    private var onCanRequestAds: () -> Unit = {}
+
     /**
      * Runs the consent flow; [onCanRequestAds] fires at most once per launch,
      * as soon as ad requests become allowed (possibly immediately, from the
      * previous session's cached consent).
      */
     fun gatherConsent(activity: Activity, onCanRequestAds: () -> Unit) {
+        this.onCanRequestAds = onCanRequestAds
         val consentInfo = UserMessagingPlatform.getConsentInformation(activity)
 
         // Cached consent from a previous session lets ads start now; the
@@ -75,10 +79,15 @@ object ConsentManager {
         if (newlyAllowed) onCanRequestAds()
     }
 
-    /** Consent revocation: shows the same form again for changing choices. */
+    /**
+     * Consent revocation: shows the same form again for changing choices.
+     * Re-publishes afterwards, so a revocation stops ad requests now instead
+     * of on the next launch.
+     */
     fun showPrivacyOptions(activity: Activity) {
         UserMessagingPlatform.showPrivacyOptionsForm(activity) { formError ->
             formError?.let { Obs.warn(TAG, "Privacy options form error: ${it.message}") }
+            publish(UserMessagingPlatform.getConsentInformation(activity), onCanRequestAds)
         }
     }
 }

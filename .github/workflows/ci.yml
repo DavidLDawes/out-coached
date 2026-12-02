@@ -5,11 +5,15 @@ on:
   push:
     branches: [main]
 
+# Least privilege by default: PR builds (including Dependabot's) only need to
+# read the repo. Only the dependency-graph job below gets write access, and
+# only on pushes to main.
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v7
 
@@ -18,13 +22,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # Submits the *resolved* dependency graph (incl. buildscript-classpath
-      # pins that override plugins' transitive requests) so GitHub's
-      # Dependabot alerts reflect what the build actually resolves, instead
-      # of going stale between manual graph refreshes.
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          dependency-graph: generate-and-submit
 
       - name: Placeholder google-services.json
         run: cp app/google-services.json.ci app/google-services.json
@@ -43,3 +41,29 @@ jobs:
             app/build/reports/lint-results-debug.html
             app/build/reports/tests/testDebugUnitTest/
           retention-days: 7
+
+  # Submits the *resolved* dependency graph (including buildscript-classpath
+  # pins that override plugins' transitive requests), so GitHub's Dependabot
+  # alerts reflect what the build actually resolves instead of going stale
+  # between manual graph refreshes. Only main's graph matters for alerts, so
+  # this runs on pushes to main only.
+  dependency-graph:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Placeholder google-services.json
+        run: cp app/google-services.json.ci app/google-services.json
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - uses: gradle/actions/dependency-submission@v4

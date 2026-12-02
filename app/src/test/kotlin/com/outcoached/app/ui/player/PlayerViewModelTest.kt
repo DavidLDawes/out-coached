@@ -19,6 +19,8 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -28,6 +30,8 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -74,6 +78,7 @@ class PlayerViewModelTest {
         // No wager on the current play by default — availableToStake tests override this.
         every { gameRepository.observeOwnWagerRevisions(gameId, "0001", uid) } returns MutableStateFlow(emptyList())
         coEvery { authRepository.ensureSignedIn() } returns uid
+        every { authRepository.observeUid() } returns MutableStateFlow(uid)
     }
 
     @After
@@ -321,5 +326,131 @@ class PlayerViewModelTest {
         viewModel.dismissResultBanner()
         dispatcher.scheduler.advanceUntilIdle()
         assertNull(viewModel.uiState.value.resultBanner)
+    }
+
+    // ---- Stake validation, wager mirroring, offline, stale pairing ---------
+
+    @Test
+    fun `a stake whose type plus result total exceeds the balance is rejected client-side`() = runTest(dispatcher) {
+        val viewModel = buildViewModel() // balance 500
+        dispatcher.scheduler.advanceUntilIdle()
+        viewModel.selectBucket("5+")
+        viewModel.setStake(300) // commits 600
+        dispatcher.scheduler.advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(600, state.totalCommitment)
+        assertNotNull(state.stakeError)
+        assertFalse(state.canSubmit)
+
+        viewModel.submitPick()
+        dispatcher.scheduler.advanceUntilIdle()
+        coVerify(exactly = 0) { gameRepository.placeWager(any(), any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a stake below minStake is rejected, but zero is allowed`() = runTest(dispatcher) {
+        every { gameRepository.observeGame(gameId) } returns MutableStateFlow(game.copy(config = game.config.copy(minStake = 5)))
+        val viewModel = buildViewModel()
+        dispatcher.scheduler.advanceUntilIdle()
+        viewModel.selectBucket("5+")
+
+        viewModel.setStake(3)
+        dispatcher.scheduler.advanceUntilIdle()
+        assertNotNull(viewModel.uiState.value.stakeError)
+
+        viewModel.setStake(0)
+        dispatcher.scheduler.advanceUntilIdle()
+        assertNull(viewModel.uiState.value.stakeError)
+        assertTrue(viewModel.uiState.value.canSubmit)
+    }
+
+    @Test
+    fun `all-in sets the largest stake whose total fits the balance`() = runTest(dispatcher) {
+        val viewModel = buildViewModel() // balance 500
+        dispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.setStakeAllIn()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(250, viewModel.uiState.value.stake)
+        assertNull(viewModel.uiState.value.stakeError)
+    }
+
+    @Test
+    fun `an existing wager is mirrored into the picker until the player edits it`() = runTest(dispatcher) {
+        every { gameRepository.observeOwnWagerRevisions(gameId, "0001", uid) } returns MutableStateFlow(
+            listOf(WagerRevision(playerUid = uid, typePick = PlayType.PASS, bucketPick = "16+", typeStake = 40, resultStake = 40)),
+        )
+        val viewModel = buildViewModel()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        val mirrored = viewModel.uiState.value
+        assertEquals(PlayType.PASS, mirrored.selectedType)
+        assertEquals("16+", mirrored.selectedBucket)
+        assertEquals(40, mirrored.stake)
+
+        // Editing starts from what's shown, not from the empty defaults.
+        viewModel.selectBucket("sack")
+        dispatcher.scheduler.advanceUntilIdle()
+        val edited = viewModel.uiState.value
+        assertEquals(PlayType.PASS, edited.selectedType)
+        assertEquals("sack", edited.selectedBucket)
+        assertEquals(40, edited.stake)
+    }
+
+    @Test
+    fun `a wager write that never gets a server ack reports a queued-offline message`() = runTest(dispatcher) {
+        coEvery { gameRepository.placeWager(any(), any(), any(), any(), any(), any(), any()) } coAnswers { awaitCancellation() }
+        val viewModel = buildViewModel()
+        dispatcher.scheduler.advanceUntilIdle()
+        viewModel.selectBucket("1")
+        dispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.submitPick()
+        dispatcher.scheduler.advanceTimeBy(SUBMIT_TIMEOUT_MILLIS + 1)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.error!!.contains("queued"))
+        assertFalse(viewModel.uiState.value.isSubmitting)
+    }
+
+    @Test
+    fun `the player and wager flows wire up once sign-in completes, not only if it had already`() = runTest(dispatcher) {
+        val uidFlow = MutableStateFlow<String?>(null)
+        every { authRepository.observeUid() } returns uidFlow
+        every { authRepository.currentUid } returns null
+        val viewModel = PlayerViewModel(gameId, gameRepository, authRepository)
+        backgroundScope.launch { viewModel.uiState.collect {} }
+        dispatcher.scheduler.advanceUntilIdle()
+        assertNull(viewModel.uiState.value.player)
+
+        uidFlow.value = uid
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(500L, viewModel.uiState.value.player?.balance)
+    }
+
+    @Test
+    fun `a new currentPlayId is never paired with the previous play's state`() = runTest(dispatcher) {
+        val gameFlow = MutableStateFlow(game)
+        every { gameRepository.observeGame(gameId) } returns gameFlow
+        every { gameRepository.observePlay(gameId, "0001") } returns MutableStateFlow(Play(state = PlayState.SETTLED))
+        every { gameRepository.observePlay(gameId, "0002") } returns MutableSharedFlow() // not delivered yet
+        every { gameRepository.observeOwnWagerRevisions(gameId, "0002", uid) } returns MutableStateFlow(emptyList())
+        val viewModel = buildViewModel()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        gameFlow.value = game.copy(currentPlayId = "0002")
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals("0002", viewModel.uiState.value.game?.currentPlayId)
+        assertNull(viewModel.uiState.value.play)
+    }
+
+    @Test
+    fun `a corrected re-settlement shows a new banner even if the original was dismissed`() {
+        val original = ResultBanner("0001", PlayType.RUN, "5+", true, true, 40, 540, settledAtMillis = 1_000)
+        val corrected = original.copy(resultBucket = "1", resultCorrect = false, delta = -20, settledAtMillis = 2_000)
+        assertFalse(original.dismissKey == corrected.dismissKey)
     }
 }

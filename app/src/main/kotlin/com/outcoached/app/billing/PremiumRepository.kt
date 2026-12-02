@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
 import com.android.billingclient.api.AcknowledgePurchaseParams
 import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingClientStateListener
@@ -83,6 +84,16 @@ class PremiumRepository {
         })
     }
 
+    /**
+     * Re-queries owned purchases. Call it on app resume to pick up refunds,
+     * and purchases or pending payments completed outside the app, without
+     * waiting for a reconnect.
+     */
+    fun refresh() {
+        val client = billingClient ?: return
+        if (client.isReady) refreshPurchases(client)
+    }
+
     private fun refreshPurchases(client: BillingClient) {
         val params = QueryPurchasesParams.newBuilder()
             .setProductType(BillingClient.ProductType.INAPP)
@@ -123,7 +134,14 @@ class PremiumRepository {
 
     /** Launches the Play purchase sheet; the result lands in [purchasesUpdatedListener]. */
     fun launchPurchase(activity: Activity) {
-        val client = billingClient ?: return
+        val client = billingClient
+        if (client == null || !client.isReady) {
+            Obs.warn(TAG, "Purchase requested while billing isn't connected")
+            showPurchaseUnavailable(activity)
+            // Setup failures (unlike disconnects) aren't retried automatically.
+            if (client?.connectionState == BillingClient.ConnectionState.DISCONNECTED) startConnection(client)
+            return
+        }
         val product = QueryProductDetailsParams.Product.newBuilder()
             .setProductId(PurchaseEvaluator.PREMIUM_PRODUCT_ID)
             .setProductType(BillingClient.ProductType.INAPP)
@@ -135,6 +153,7 @@ class PremiumRepository {
             val details = detailsResult.productDetailsList.firstOrNull()
             if (result.responseCode != BillingClient.BillingResponseCode.OK || details == null) {
                 Obs.warn(TAG, "Product details unavailable: ${result.debugMessage} (code ${result.responseCode})")
+                showPurchaseUnavailable(activity)
                 return@queryProductDetailsAsync
             }
             val flowParams = BillingFlowParams.newBuilder()
@@ -147,6 +166,13 @@ class PremiumRepository {
                 )
                 .build()
             client.launchBillingFlow(activity, flowParams)
+        }
+    }
+
+    /** The "Remove ads" tap used to do nothing visible on failure; say so instead. */
+    private fun showPurchaseUnavailable(activity: Activity) {
+        activity.runOnUiThread {
+            Toast.makeText(activity, "Purchases aren't available right now. Please try again later.", Toast.LENGTH_SHORT).show()
         }
     }
 

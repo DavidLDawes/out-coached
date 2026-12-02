@@ -89,10 +89,19 @@ if the boundary ever blurs, stop and re-read DESIGN.md §10.
 - `PurchaseEvaluator` (billing entitlement) is deliberately pure and
   client-only — no server-side receipt verification exists. If that's ever
   added, it's additive; don't repurpose it to gate settlement.
-- Interstitials fire only on period-marker breaks via `BreakInterstitialGate`
-  (End Q1/Half/End Q3/End Game; OT excluded because it resumes play) — never
-  mid-play. Any new ad surface must prove it can't fire between a play's OPEN
-  and SETTLED states.
+- Interstitials fire on period-marker breaks via `BreakInterstitialGate`
+  (End Q1/Half/End Q3/End Game; OT excluded because it resumes play). For
+  crowd-run games, `BreakInterstitialGate.breakMarkerFor` maps the crowd
+  period vocabulary ("Q1".."Q4") onto those markers. Those never fire
+  mid-play.
+- **The one deliberate exception is DESIGN.md §12.8's commercial mode**,
+  which can fire while a play is OPEN, because real commercial breaks happen
+  between plays. It's allowed only in two forms: (a) the player's own
+  COMMERCIAL button, which is user-initiated, and (b) a crowd-confirmed
+  `adMode` flip, which must skip anyone who touched the wager UI within
+  `lockWindowSeconds` (`WagerActivityTracker`). Don't "fix" those paths
+  into the period gate, and don't add a third. Any other new ad surface must
+  still prove it can't fire between a play's OPEN and SETTLED states.
 - Debug builds must always resolve Google's public test ad unit IDs
   (`app/src/debug/res/values/ads.xml` overlays `app/src/main/res/values/ads.xml`)
   — never let a debug build request real ads; self-clicks risk the AdMob

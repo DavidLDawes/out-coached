@@ -28,8 +28,10 @@ android {
         applicationId = "com.outcoached.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        // Release builds must bump versionCode for every Play upload; pass it
+        // in (e.g. -PversionCode=$GITHUB_RUN_NUMBER) rather than hand-editing.
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+        versionName = (project.findProperty("versionName") as String?) ?: "0.1.0"
     }
 
     signingConfigs {
@@ -45,7 +47,16 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8 shrinking + obfuscation. Firestore deserializes the
+            // data.model classes reflectively; proguard-rules.pro keeps them.
+            // Smoke-test a release build against Firestore after changing
+            // anything in data/model.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             if (keystorePropertiesFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")
             }

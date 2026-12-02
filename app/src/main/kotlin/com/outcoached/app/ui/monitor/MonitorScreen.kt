@@ -26,7 +26,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.outcoached.app.data.model.PlayState
 import kotlinx.coroutines.delay
 
 /**
@@ -117,12 +116,16 @@ private fun MonitoredGameCard(monitored: MonitoredGame, viewModel: MonitorViewMo
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = { viewModel.voidPlay(gameId, game.currentPlayId) },
-                enabled = play?.state == PlayState.OPEN || play?.state == PlayState.LOCKED,
+                enabled = monitored.canVoid,
             ) { Text("Void play") }
+            // Settlement advances currentPlayId at once, so the undoable play
+            // is the *previous* one. Targeting the current play (never
+            // SETTLED) left this button permanently disabled.
+            val undoable = monitored.undoablePlayId
             OutlinedButton(
-                onClick = { viewModel.undoLastSettlement(gameId, game.currentPlayId) },
-                enabled = play?.state == PlayState.SETTLED,
-            ) { Text("Undo last") }
+                onClick = { undoable?.let { viewModel.undoLastSettlement(gameId, it) } },
+                enabled = undoable != null,
+            ) { Text(undoable?.let { "Undo play $it" } ?: "Undo last") }
         }
     }
 }
@@ -141,7 +144,8 @@ private fun HoldCountdown(holdType: String, holdUntilMillis: Long, onCancel: () 
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            "PENDING ${holdType.uppercase().replace('_', ' ')} — finalizes in ${remainingSeconds}s",
+            // Server deadline vs device clock, so this is approximate under clock skew.
+            "PENDING ${holdType.uppercase().replace('_', ' ')} — finalizes in ~${remainingSeconds}s",
             style = MaterialTheme.typography.titleSmall,
         )
         Button(onClick = onCancel) { Text("Cancel hold") }
