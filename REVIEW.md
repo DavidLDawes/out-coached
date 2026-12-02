@@ -5,27 +5,42 @@ repo (app sources, tests, build/CI config, resources, docs). The sibling
 `out-coached-backend` repo was only read to confirm client-side findings
 (rules, handler behaviour); it was not reviewed in its own right.
 
-Nothing here has been fixed yet. Line numbers are against `05dff59`.
+Line numbers are against `05dff59`.
+
+**Status (2026-12-01):** all numbered findings are fixed, as are the
+lower-severity items, the test gaps and the opportunities, except the
+two items listed under "Still open" below. Fixes landed in PR #68
+(`fix/review-findings`) and the follow-up PR (`feat/review-followups`),
+which added the game-scoped session ViewModel, chained commercial-break
+interstitials, split stakes, Robolectric Compose tests and the Gradle
+configuration cache.
+
+### Still open
+- **String resources / localization:** UI text is still hard-coded in
+  composables. That's deferred until there's a localization or Play-listing
+  need.
+- **Release smoke test:** R8 is on, with keep rules for `data.model`, but a
+  minified build hasn't been exercised against Firestore on a device yet.
 
 ## Summary
 
-| # | Severity | Area | Finding |
-|---|----------|------|---------|
-| 1 | **Critical** | Join | Rejoining a game after any settlement fails with PERMISSION_DENIED, and the app always starts on the Join screen |
-| 2 | **Critical** | Player UI | `LazyVerticalGrid` inside a `verticalScroll` Column will probably crash the player screen |
-| 3 | High | Monitor | Monitor "Undo last" can't be used: it targets the current play, which is never SETTLED |
-| 4 | High | Monitor | The crowd-games query has no status filter: finished games pile up and `limit(25)` eventually hides live ones |
-| 5 | High | Ads | The first null game emission uses up the gate's "first value" guard, so an interstitial fires as soon as someone joins during a break |
-| 6 | High | Ads | Crowd games never set the period to a `BREAK_MARKERS` value, so period-break interstitials never fire there |
-| 7 | High | Auth | "Sign in with Google" can't bring an identity back on a new device (credential-already-in-use isn't handled) |
-| 8 | High | Navigation | Bottom-bar navigation adds to the back stack on every tap: ViewModels and listeners pile up, and back walks through tab history |
-| 9 | Medium | Data | `withListenerRetry` retries permanent errors forever and records a Crashlytics non-fatal each time. Its backoff never resets |
-| 10 | Medium | Perf/correctness | Each screen collects the cold game flow 4–5 times: duplicate listeners, repeated deserialization, and glitchy mixed-state UI frames |
-| 11 | Medium | Monitor perf | Any change to any crowd game tears down and rebuilds every per-game play listener |
-| 12 | Medium | Wagering UX | No client-side stake validation. The single stake is applied to both pools (2× commitment), and the pick chip isn't implemented |
-| 13 | Medium | Observability | Operator, player, monitor and join failures use bare `Log.*` instead of `Obs` (breaks a CLAUDE.md convention) |
-| 14 | Medium | Docs/rules | CLAUDE.md says interstitials never fire mid-play, but the §12.8 commercial path does so by design |
-| 15+ | Low / nit | various | See "Lower-severity issues" and "Opportunities" below |
+| # | Severity | Area | Finding | Status |
+|---|----------|------|---------|--------|
+| 1 | **Critical** | Join | Rejoining a game after any settlement fails with PERMISSION_DENIED, and the app always starts on the Join screen | Fixed (#68) |
+| 2 | **Critical** | Player UI | `LazyVerticalGrid` inside a `verticalScroll` Column will probably crash the player screen | Fixed (#68) |
+| 3 | High | Monitor | Monitor "Undo last" can't be used: it targets the current play, which is never SETTLED | Fixed (#68) |
+| 4 | High | Monitor | The crowd-games query has no status filter: finished games pile up and `limit(25)` eventually hides live ones | Fixed (#68) |
+| 5 | High | Ads | The first null game emission uses up the gate's "first value" guard, so an interstitial fires as soon as someone joins during a break | Fixed (#68) |
+| 6 | High | Ads | Crowd games never set the period to a `BREAK_MARKERS` value, so period-break interstitials never fire there | Fixed (#68) |
+| 7 | High | Auth | "Sign in with Google" can't bring an identity back on a new device (credential-already-in-use isn't handled) | Fixed (#68) |
+| 8 | High | Navigation | Bottom-bar navigation adds to the back stack on every tap: ViewModels and listeners pile up, and back walks through tab history | Fixed (#68) |
+| 9 | Medium | Data | `withListenerRetry` retries permanent errors forever and records a Crashlytics non-fatal each time. Its backoff never resets | Fixed (#68) |
+| 10 | Medium | Perf/correctness | Each screen collects the cold game flow 4–5 times: duplicate listeners, repeated deserialization, and glitchy mixed-state UI frames | Fixed (#68 + follow-up) |
+| 11 | Medium | Monitor perf | Any change to any crowd game tears down and rebuilds every per-game play listener | Fixed (#68) |
+| 12 | Medium | Wagering UX | No client-side stake validation. The single stake is applied to both pools (2× commitment), and the pick chip isn't implemented | Fixed (#68 + follow-up) |
+| 13 | Medium | Observability | Operator, player, monitor and join failures use bare `Log.*` instead of `Obs` (breaks a CLAUDE.md convention) | Fixed (#68) |
+| 14 | Medium | Docs/rules | CLAUDE.md says interstitials never fire mid-play, but the §12.8 commercial path does so by design | Fixed (#68) |
+| 15+ | Low / nit | various | See "Lower-severity issues" and "Opportunities" below | Fixed, except string resources |
 
 ---
 

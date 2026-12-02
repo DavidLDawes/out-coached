@@ -56,7 +56,12 @@ data class PlayerUiState(
     val player: Player? = null,
     val selectedType: String = PlayType.RUN,
     val selectedBucket: String? = null,
-    val stake: Long = 0,
+    /** DESIGN.md §4.1: run/pass-pool stake. Equal to [resultStake] unless [isSplit]. */
+    val typeStake: Long = 0,
+    /** DESIGN.md §4.1: bucket-pool stake. */
+    val resultStake: Long = 0,
+    /** The "advanced" split: separate type and result stakes instead of one amount on both. */
+    val isSplit: Boolean = false,
     val isSubmitting: Boolean = false,
     val error: String? = null,
     val resultBanner: ResultBanner? = null,
@@ -77,13 +82,17 @@ data class PlayerUiState(
     val availableToStake: Long
         get() = (player?.balance ?: 0) - ((currentWager?.typeStake ?: 0) + (currentWager?.resultStake ?: 0))
 
+    /** The single-amount stake field's value: both pools get it unless [isSplit]. */
+    val stake: Long
+        get() = typeStake
+
     /**
-     * DESIGN.md §4.1: the single stake field defaults the type and result
-     * stakes to the same amount, so the real commitment is twice the number
-     * typed.
+     * DESIGN.md §4.1: the single stake field puts the same amount on both
+     * pools, so the real commitment is twice the number typed; split stakes
+     * commit their sum.
      */
     val totalCommitment: Long
-        get() = stake * 2
+        get() = typeStake + resultStake
 
     /**
      * Client-side mirror of DESIGN.md §4.3's stake limits: minimum stake
@@ -96,10 +105,11 @@ data class PlayerUiState(
         get() {
             val minStake = game?.config?.minStake ?: 1
             val balance = player?.balance
+            val belowMinimum = listOf(typeStake, resultStake).any { it in 1 until minStake }
             return when {
-                stake in 1 until minStake -> "Minimum stake is $minStake (or 0 to play for accuracy only)."
+                belowMinimum -> "Minimum stake is $minStake per pool (or 0 to sit that pool out)."
                 balance != null && totalCommitment > balance ->
-                    "Type + result stakes (2 × $stake = $totalCommitment) exceed your balance of $balance."
+                    "Type + result stakes ($typeStake + $resultStake = $totalCommitment) exceed your balance of $balance."
                 else -> null
             }
         }
@@ -125,6 +135,8 @@ class PlayerViewModel(
     private val gameId: String,
     private val gameRepository: GameRepository,
     private val authRepository: AuthRepository,
+    /** The game doc stream; GameHomeScreen passes its shared session listener. */
+    gameSource: Flow<Game?> = gameRepository.observeGame(gameId),
 ) : ViewModel() {
 
     /**
@@ -136,7 +148,9 @@ class PlayerViewModel(
     private data class Selection(
         val type: String = PlayType.RUN,
         val bucket: String? = null,
-        val stake: Long = 0,
+        val typeStake: Long = 0,
+        val resultStake: Long = 0,
+        val split: Boolean = false,
         val touched: Boolean = false,
     )
 
@@ -159,7 +173,7 @@ class PlayerViewModel(
      * play, current wager, banner). As a bare cold flow, each one opened its
      * own snapshot listener and deserialized every update separately.
      */
-    private val gameFlow = gameRepository.observeGame(gameId)
+    private val gameFlow = gameSource
         .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
 
     /** Derived from auth state rather than read once, so a late sign-in still wires everything up. */
@@ -272,7 +286,9 @@ class PlayerViewModel(
             player = core.player,
             selectedType = mirror?.typePick ?: sel.type,
             selectedBucket = mirror?.bucketPick ?: sel.bucket,
-            stake = mirror?.typeStake ?: sel.stake,
+            typeStake = mirror?.typeStake ?: sel.typeStake,
+            resultStake = mirror?.resultStake ?: sel.resultStake,
+            isSplit = mirror?.let { it.typeStake != it.resultStake } ?: sel.split,
             isSubmitting = inputs.isSubmitting,
             error = inputs.error,
             resultBanner = banner,
@@ -311,7 +327,13 @@ class PlayerViewModel(
         val base = if (selection.value.touched) {
             selection.value
         } else {
-            Selection(type = shown.selectedType, bucket = shown.selectedBucket, stake = shown.stake)
+            Selection(
+                type = shown.selectedType,
+                bucket = shown.selectedBucket,
+                typeStake = shown.typeStake,
+                resultStake = shown.resultStake,
+                split = shown.isSplit,
+            )
         }
         selection.value = transform(base).copy(touched = true)
     }
@@ -320,10 +342,39 @@ class PlayerViewModel(
 
     fun selectBucket(bucket: String) = editSelection { it.copy(bucket = bucket) }
 
-    fun setStake(amount: Long) = editSelection { it.copy(stake = amount.coerceAtLeast(0)) }
+    /** Sets both pools' stakes to [amount] (the single-amount field and the presets). */
+    fun setStake(amount: Long) = editSelection {
+        val stake = amount.coerceAtLeast(0)
+        it.copy(typeStake = stake, resultStake = stake)
+    }
 
-    /** DESIGN.md §7.1's "all-in" preset: the largest stake whose type + result total fits the balance. */
-    fun setStakeAllIn() = setStake((uiState.value.player?.balance ?: 0) / 2)
+    /** Split mode only: the run/pass pool's stake. */
+    fun setTypeStake(amount: Long) = editSelection { it.copy(typeStake = amount.coerceAtLeast(0)) }
+
+    /** Split mode only: the bucket pool's stake. */
+    fun setResultStake(amount: Long) = editSelection { it.copy(resultStake = amount.coerceAtLeast(0)) }
+
+    /**
+     * DESIGN.md §4.1's "advanced" split. Turning it off evens the stakes back
+     * out to the type stake, so the single field shows what's committed.
+     */
+    fun setSplit(enabled: Boolean) = editSelection {
+        if (enabled) it.copy(split = true) else it.copy(split = false, resultStake = it.typeStake)
+    }
+
+    /**
+     * DESIGN.md §7.1's "all-in" preset: the whole balance. With equal stakes
+     * that's half on each pool. With split stakes the current type/result
+     * proportions are kept (an even split if both are 0).
+     */
+    fun setStakeAllIn() {
+        val state = uiState.value
+        val balance = state.player?.balance ?: 0
+        if (!state.isSplit) return setStake(balance / 2)
+        val total = state.typeStake + state.resultStake
+        val type = if (total == 0L) balance / 2 else balance * state.typeStake / total
+        editSelection { it.copy(typeStake = type, resultStake = balance - type) }
+    }
 
     fun dismissResultBanner() {
         uiState.value.resultBanner?.let {
@@ -353,8 +404,8 @@ class PlayerViewModel(
                         uid = uid,
                         typePick = state.selectedType,
                         bucketPick = bucket,
-                        typeStake = state.stake,
-                        resultStake = state.stake,
+                        typeStake = state.typeStake,
+                        resultStake = state.resultStake,
                     )
                 }
             }.onSuccess { placed ->
@@ -426,10 +477,11 @@ class PlayerViewModel(
         private val gameId: String,
         private val gameRepository: GameRepository,
         private val authRepository: AuthRepository,
+        private val gameSource: Flow<Game?> = gameRepository.observeGame(gameId),
     ) : ViewModelProvider.Factory {
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             @Suppress("UNCHECKED_CAST")
-            return PlayerViewModel(gameId, gameRepository, authRepository) as T
+            return PlayerViewModel(gameId, gameRepository, authRepository, gameSource) as T
         }
     }
 }

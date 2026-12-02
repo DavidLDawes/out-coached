@@ -90,6 +90,9 @@ android {
     // onFailure block that logs before setting error state).
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // Robolectric-backed Compose UI tests (ui/**/*ScreenTest) need the
+        // merged resources and manifest.
+        unitTests.isIncludeAndroidResources = true
     }
 
     // TODO: srcDirs() is deprecated in favor of the new `directories` set API
@@ -123,6 +126,19 @@ configurations.all {
             useVersion("33.7.2-$flavor")
             because("Dependabot: GHSA-xxph-c9ww-hj94 (CVE-2026-102554) patched in 33.7.2")
         }
+    }
+}
+
+// Robolectric (Compose UI tests) can't load its native runtime from a Maven
+// repository whose path contains a space: the path reaches it URL-encoded
+// (%20) and the file lookup fails. On such machines (e.g. a Windows home
+// folder named "First Last"), keep Robolectric's SDK jars in a space-free
+// cache under the temp dir instead. No effect on CI or space-free paths.
+tasks.withType<Test>().configureEach {
+    val m2 = File(System.getProperty("user.home"), ".m2/repository").path
+    val tmp = System.getProperty("java.io.tmpdir")
+    if (' ' in m2 && ' ' !in tmp) {
+        systemProperty("maven.repo.local", File(tmp, "robolectric-m2").path)
     }
 }
 
@@ -162,4 +178,10 @@ dependencies {
     testImplementation(libs.mockk)
     testImplementation(libs.turbine)
     testImplementation(libs.kotlinx.coroutines.test)
+
+    // Compose UI smoke tests on the JVM, via Robolectric (no emulator needed in CI).
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.ui.test.junit4)
+    testImplementation(libs.robolectric)
+    debugImplementation(libs.androidx.ui.test.manifest)
 }
