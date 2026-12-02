@@ -69,10 +69,12 @@ class OperatorViewModel(
     private val gameId: String,
     private val gameRepository: GameRepository,
     private val clock: () -> Long = android.os.SystemClock::elapsedRealtime,
+    /** The game doc stream; GameHomeScreen passes its shared session listener. */
+    gameSource: Flow<Game?> = gameRepository.observeGame(gameId),
 ) : ViewModel() {
 
     /** Shared: one listener feeds the game state and both play chains. */
-    private val gameFlow = gameRepository.observeGame(gameId)
+    private val gameFlow = gameSource
         .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
     private val currentPlayIdFlow = gameFlow.map { it?.currentPlayId }.distinctUntilChanged()
 
@@ -148,10 +150,11 @@ class OperatorViewModel(
     class Factory(
         private val gameId: String,
         private val gameRepository: GameRepository,
+        private val gameSource: Flow<Game?> = gameRepository.observeGame(gameId),
     ) : ViewModelProvider.Factory {
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             @Suppress("UNCHECKED_CAST")
-            return OperatorViewModel(gameId, gameRepository) as T
+            return OperatorViewModel(gameId, gameRepository, gameSource = gameSource) as T
         }
     }
 }
