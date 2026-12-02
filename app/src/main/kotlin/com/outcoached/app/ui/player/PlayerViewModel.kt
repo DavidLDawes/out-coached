@@ -1,11 +1,11 @@
 package com.outcoached.app.ui.player
 
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.outcoached.app.ads.WagerActivityTracker
 import com.outcoached.app.data.model.Game
+import com.outcoached.app.data.model.LedgerEntry
 import com.outcoached.app.data.model.Play
 import com.outcoached.app.data.model.PlayState
 import com.outcoached.app.data.model.PlayType
@@ -13,6 +13,7 @@ import com.outcoached.app.data.model.Player
 import com.outcoached.app.data.model.WagerRevision
 import com.outcoached.app.data.repository.AuthRepository
 import com.outcoached.app.data.repository.GameRepository
+import com.outcoached.app.util.Obs
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,12 +25,17 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.scan
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TAG = "PlayerViewModel"
 
-/** DESIGN.md §7.1 — shown when the play a player was just watching settles. */
+/** How long a wager write may wait for the server before the UI calls it queued-offline. */
+internal const val SUBMIT_TIMEOUT_MILLIS = 10_000L
+
+/** DESIGN.md §7.1: shown when the play a player was just watching settles. */
 data class ResultBanner(
     val playId: String,
     val resultType: String,
@@ -38,7 +44,11 @@ data class ResultBanner(
     val resultCorrect: Boolean,
     val delta: Long,
     val newBalance: Long,
-)
+    /** Distinguishes a re-settlement after UNDO from the original, so dismissing one doesn't hide the other. */
+    val settledAtMillis: Long? = null,
+) {
+    val dismissKey: String get() = "$playId@${settledAtMillis ?: 0}"
+}
 
 data class PlayerUiState(
     val game: Game? = null,
@@ -51,10 +61,10 @@ data class PlayerUiState(
     val error: String? = null,
     val resultBanner: ResultBanner? = null,
     // DESIGN.md §4.4: the player's own latest wager revision on the *current*
-    // play, if any — stakes deduct at settlement, not at placement, so this
+    // play, if any. Stakes deduct at settlement, not at placement, so this
     // hasn't left `player.balance` yet but is no less committed.
     val currentWager: WagerRevision? = null,
-    // §12.3 — the player's own current crowd reports (local echo; the vote
+    // §12.3: the player's own current crowd reports (a local echo; the vote
     // itself is tallied server-side from the append-only reports).
     val reportedType: String? = null,
     val reportedBucket: String? = null,
@@ -67,7 +77,37 @@ data class PlayerUiState(
     val availableToStake: Long
         get() = (player?.balance ?: 0) - ((currentWager?.typeStake ?: 0) + (currentWager?.resultStake ?: 0))
 
-    /** §12 — whether this game shows the crowd signal/reporting surfaces at all. */
+    /**
+     * DESIGN.md §4.1: the single stake field defaults the type and result
+     * stakes to the same amount, so the real commitment is twice the number
+     * typed.
+     */
+    val totalCommitment: Long
+        get() = stake * 2
+
+    /**
+     * Client-side mirror of DESIGN.md §4.3's stake limits: minimum stake
+     * `config.minStake`, or 0 to stay on the accuracy board without risking
+     * credits, and no debt. A new revision *replaces* the current one, so it
+     * checks against the full balance, not `availableToStake`. Display-only:
+     * the server still clamps at settlement (§4.4).
+     */
+    val stakeError: String?
+        get() {
+            val minStake = game?.config?.minStake ?: 1
+            val balance = player?.balance
+            return when {
+                stake in 1 until minStake -> "Minimum stake is $minStake (or 0 to play for accuracy only)."
+                balance != null && totalCommitment > balance ->
+                    "Type + result stakes (2 × $stake = $totalCommitment) exceed your balance of $balance."
+                else -> null
+            }
+        }
+
+    val canSubmit: Boolean
+        get() = selectedBucket != null && play?.state == PlayState.OPEN && !isSubmitting && stakeError == null
+
+    /** §12: whether this game shows the crowd signal/reporting surfaces at all. */
     val isCrowdRun: Boolean
         get() = game?.isCrowdRun == true
 
@@ -87,13 +127,25 @@ class PlayerViewModel(
     private val authRepository: AuthRepository,
 ) : ViewModel() {
 
-    private val selection = MutableStateFlow(PlayType.RUN to null as String?)
-    private val stake = MutableStateFlow(0L)
+    /**
+     * Local pick inputs. `touched` stays false until the player interacts,
+     * and while it's false the screen mirrors their existing wager on the
+     * current play, so after a restart they see what they locked in rather
+     * than an empty RUN selection.
+     */
+    private data class Selection(
+        val type: String = PlayType.RUN,
+        val bucket: String? = null,
+        val stake: Long = 0,
+        val touched: Boolean = false,
+    )
+
+    private val selection = MutableStateFlow(Selection())
     private val error = MutableStateFlow<String?>(null)
     private val isSubmitting = MutableStateFlow(false)
-    private val dismissedBannerPlayId = MutableStateFlow<String?>(null)
+    private val dismissedBannerKey = MutableStateFlow<String?>(null)
 
-    /** §12.3 — local echo of this player's latest crowd reports, keyed by playId so they reset per play. */
+    /** §12.3: local echo of this player's latest crowd reports, keyed by playId so they reset per play. */
     private val crowdReports = MutableStateFlow(CrowdReportInputs())
 
     private data class CrowdReportInputs(
@@ -102,29 +154,46 @@ class PlayerViewModel(
         val reportedBucket: String? = null,
     )
 
+    /**
+     * Shared: the game doc feeds four downstream chains (core state, current
+     * play, current wager, banner). As a bare cold flow, each one opened its
+     * own snapshot listener and deserialized every update separately.
+     */
     private val gameFlow = gameRepository.observeGame(gameId)
+        .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
+
+    /** Derived from auth state rather than read once, so a late sign-in still wires everything up. */
+    private val uidFlow = authRepository.observeUid()
+        .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
 
     private val currentPlayIdFlow = gameFlow.map { it?.currentPlayId }.distinctUntilChanged()
 
-    private val playFlow = currentPlayIdFlow
+    /** Tagged with its playId so the combine below can drop a stale pairing (new game doc + old play). */
+    private val playFlow: Flow<Tagged<Play>> = currentPlayIdFlow
         .flatMapLatest { playId ->
-            if (playId.isNullOrEmpty()) flowOf(null) else gameRepository.observePlay(gameId, playId)
-        }
-
-    private val playerFlow = authRepository.currentUid?.let { uid ->
-        gameRepository.observePlayer(gameId, uid)
-    } ?: flowOf(null)
-
-    /** DESIGN.md §4.4 — this player's own latest wager on the *current* play, for availableToStake. */
-    private val currentWagerFlow: Flow<WagerRevision?> = authRepository.currentUid?.let { uid ->
-        currentPlayIdFlow.flatMapLatest { playId ->
             if (playId.isNullOrEmpty()) {
-                flowOf(null)
+                flowOf(Tagged(playId, null))
             } else {
-                gameRepository.observeOwnWagerRevisions(gameId, playId, uid).map { it.firstOrNull() }
+                gameRepository.observePlay(gameId, playId).map { Tagged(playId, it) }
             }
         }
-    } ?: flowOf(null)
+
+    private val playerFlow: Flow<Player?> = uidFlow.flatMapLatest { uid ->
+        if (uid == null) flowOf(null) else gameRepository.observePlayer(gameId, uid)
+    }
+
+    /** DESIGN.md §4.4: this player's own latest wager on the *current* play, for availableToStake. */
+    private val currentWagerFlow: Flow<Tagged<WagerRevision>> =
+        combine(uidFlow, currentPlayIdFlow) { uid, playId -> uid to playId }
+            .distinctUntilChanged()
+            .flatMapLatest { (uid, playId) ->
+                if (uid == null || playId.isNullOrEmpty()) {
+                    flowOf(Tagged(playId, null))
+                } else {
+                    gameRepository.observeOwnWagerRevisions(gameId, playId, uid)
+                        .map { Tagged(playId, it.firstOrNull()) }
+                }
+            }
 
     /** The play the client was watching immediately before currentPlayId last advanced. */
     private val previousPlayIdFlow = currentPlayIdFlow
@@ -132,45 +201,57 @@ class PlayerViewModel(
         .map { it.first }
         .distinctUntilChanged()
 
-    private val bannerFlow: Flow<ResultBanner?> = authRepository.currentUid?.let { uid ->
-        previousPlayIdFlow.flatMapLatest { prevPlayId ->
-            if (prevPlayId == null) {
-                flowOf(null)
-            } else {
-                combine(
-                    gameRepository.observePlay(gameId, prevPlayId),
-                    gameRepository.observeOwnWagerRevisions(gameId, prevPlayId, uid),
-                    gameRepository.observeLedgerEntry(gameId, prevPlayId, uid),
-                ) { play, revisions, ledger ->
-                    val result = play?.result
-                    val wager = revisions.firstOrNull() // newest-first, per observeOwnWagerRevisions
-                    if (play?.state == PlayState.SETTLED && result != null && wager != null && ledger != null) {
-                        Log.d(TAG, "Settlement banner ready for play $prevPlayId (delta=${ledger.delta})")
-                        ResultBanner(
-                            playId = prevPlayId,
-                            resultType = result.type,
-                            resultBucket = result.bucket,
-                            typeCorrect = wager.typePick == result.type,
-                            resultCorrect = wager.typePick == result.type && wager.bucketPick == result.bucket,
-                            delta = ledger.delta,
-                            newBalance = ledger.balanceAfter,
-                        )
-                    } else {
-                        null
-                    }
+    private val bannerFlow: Flow<ResultBanner?> =
+        combine(uidFlow, previousPlayIdFlow) { uid, prev -> uid to prev }
+            .distinctUntilChanged()
+            .flatMapLatest { (uid, prevPlayId) ->
+                if (uid == null || prevPlayId == null) {
+                    flowOf(null)
+                } else {
+                    combine(
+                        gameRepository.observePlay(gameId, prevPlayId),
+                        gameRepository.observeOwnWagerRevisions(gameId, prevPlayId, uid),
+                        gameRepository.observeLedgerEntry(gameId, prevPlayId, uid),
+                    ) { play, revisions, ledger -> buildBanner(prevPlayId, play, revisions.firstOrNull(), ledger) }
                 }
             }
-        }
-    } ?: flowOf(null)
+
+    private fun buildBanner(
+        playId: String,
+        play: Play?,
+        wager: WagerRevision?, // newest-first, per observeOwnWagerRevisions
+        ledger: LedgerEntry?,
+    ): ResultBanner? {
+        val result = play?.result
+        if (play?.state != PlayState.SETTLED || result == null || wager == null || ledger == null) return null
+        return ResultBanner(
+            playId = playId,
+            resultType = result.type,
+            resultBucket = result.bucket,
+            typeCorrect = wager.typePick == result.type,
+            resultCorrect = wager.typePick == result.type && wager.bucketPick == result.bucket,
+            delta = ledger.delta,
+            newBalance = ledger.balanceAfter,
+            settledAtMillis = play.settlement?.settledAt?.toDate()?.time,
+        )
+    }
 
     private val coreFlow = combine(gameFlow, playFlow, playerFlow, currentWagerFlow) { game, play, player, wager ->
-        CoreState(game, play, player, wager)
+        val currentId = game?.currentPlayId
+        CoreState(
+            game = game,
+            // The chains emit independently; never pair the new currentPlayId
+            // with the previous play's state or wager for a frame.
+            play = play.value.takeIf { play.playId == currentId },
+            player = player,
+            currentWager = wager.value.takeIf { wager.playId == currentId },
+        )
     }
-    private val inputsFlow = combine(selection, stake, isSubmitting, error) { sel, st, submitting, err ->
-        PickInputs(sel.first, sel.second, st, submitting, err)
+    private val inputsFlow = combine(selection, isSubmitting, error) { sel, submitting, err ->
+        PickInputs(sel, submitting, err)
     }
-    private val bannerAndDismissFlow = combine(bannerFlow, dismissedBannerPlayId) { banner, dismissedId ->
-        banner?.takeIf { it.playId != dismissedId }
+    private val bannerAndDismissFlow = combine(bannerFlow, dismissedBannerKey) { banner, dismissedKey ->
+        banner?.takeIf { it.dismissKey != dismissedKey }
     }
 
     val uiState: StateFlow<PlayerUiState> = combine(
@@ -179,16 +260,19 @@ class PlayerViewModel(
         bannerAndDismissFlow,
         crowdReports,
     ) { core, inputs, banner, reports ->
-        // Reports echo only for the play they were made on — a new play
+        // Reports echo only for the play they were made on, so a new play
         // resets the reporting surface.
         val reportsApply = reports.playId != null && reports.playId == core.game?.currentPlayId
+        val sel = inputs.selection
+        // Until the player touches the picker, mirror their existing wager.
+        val mirror = core.currentWager?.takeIf { !sel.touched }
         PlayerUiState(
             game = core.game,
             play = core.play,
             player = core.player,
-            selectedType = inputs.type,
-            selectedBucket = inputs.bucket,
-            stake = inputs.stake,
+            selectedType = mirror?.typePick ?: sel.type,
+            selectedBucket = mirror?.bucketPick ?: sel.bucket,
+            stake = mirror?.typeStake ?: sel.stake,
             isSubmitting = inputs.isSubmitting,
             error = inputs.error,
             resultBanner = banner,
@@ -198,6 +282,8 @@ class PlayerViewModel(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PlayerUiState())
 
+    private data class Tagged<T>(val playId: String?, val value: T?)
+
     private data class CoreState(
         val game: Game?,
         val play: Play?,
@@ -206,9 +292,7 @@ class PlayerViewModel(
     )
 
     private data class PickInputs(
-        val type: String,
-        val bucket: String?,
-        val stake: Long,
+        val selection: Selection,
         val isSubmitting: Boolean,
         val error: String?,
     )
@@ -216,55 +300,70 @@ class PlayerViewModel(
     init {
         viewModelScope.launch {
             runCatching { authRepository.ensureSignedIn() }
-                .onFailure { Log.e(TAG, "ensureSignedIn failed", it) }
+                .onFailure { Obs.warn(TAG, "ensureSignedIn failed", it) }
         }
     }
 
-    fun selectType(type: String) {
+    /** Starts from what's on screen (possibly the mirrored wager) so the first edit doesn't discard it. */
+    private fun editSelection(transform: (Selection) -> Selection) {
         WagerActivityTracker.recordInteraction()
-        selection.value = type to null
+        val shown = uiState.value
+        val base = if (selection.value.touched) {
+            selection.value
+        } else {
+            Selection(type = shown.selectedType, bucket = shown.selectedBucket, stake = shown.stake)
+        }
+        selection.value = transform(base).copy(touched = true)
     }
 
-    fun selectBucket(bucket: String) {
-        WagerActivityTracker.recordInteraction()
-        selection.value = selection.value.first to bucket
-    }
+    fun selectType(type: String) = editSelection { it.copy(type = type, bucket = null) }
 
-    fun setStake(amount: Long) {
-        WagerActivityTracker.recordInteraction()
-        stake.value = amount.coerceAtLeast(0)
-    }
+    fun selectBucket(bucket: String) = editSelection { it.copy(bucket = bucket) }
+
+    fun setStake(amount: Long) = editSelection { it.copy(stake = amount.coerceAtLeast(0)) }
+
+    /** DESIGN.md §7.1's "all-in" preset: the largest stake whose type + result total fits the balance. */
+    fun setStakeAllIn() = setStake((uiState.value.player?.balance ?: 0) / 2)
 
     fun dismissResultBanner() {
         uiState.value.resultBanner?.let {
-            Log.d(TAG, "Settlement banner dismissed for play ${it.playId}")
-            dismissedBannerPlayId.value = it.playId
+            Obs.info(TAG, "Settlement banner dismissed for play ${it.playId}")
+            dismissedBannerKey.value = it.dismissKey
         }
     }
 
     fun submitPick() {
         WagerActivityTracker.recordInteraction()
         val state = uiState.value
+        if (!state.canSubmit) return
         val bucket = state.selectedBucket ?: return
-        val playId = state.game?.currentPlayId ?: return
+        val playId = state.game?.currentPlayId?.takeIf { it.isNotEmpty() } ?: return
         val uid = authRepository.currentUid ?: return
-        if (state.play?.state != PlayState.OPEN) return
 
         viewModelScope.launch {
             isSubmitting.value = true
             error.value = null
             runCatching {
-                gameRepository.placeWager(
-                    gameId = gameId,
-                    playId = playId,
-                    uid = uid,
-                    typePick = state.selectedType,
-                    bucketPick = bucket,
-                    typeStake = state.stake,
-                    resultStake = state.stake,
-                )
+                // The write is queued locally the moment placeWager calls
+                // add(); only the wait for the server ack is bounded here.
+                withTimeoutOrNull(SUBMIT_TIMEOUT_MILLIS) {
+                    gameRepository.placeWager(
+                        gameId = gameId,
+                        playId = playId,
+                        uid = uid,
+                        typePick = state.selectedType,
+                        bucketPick = bucket,
+                        typeStake = state.stake,
+                        resultStake = state.stake,
+                    )
+                }
+            }.onSuccess { placed ->
+                if (placed == null) {
+                    error.value = "Offline? Your pick is queued and is sent when you reconnect. " +
+                        "It only counts if it reaches the server before the snap."
+                }
             }.onFailure {
-                Log.e(TAG, "submitPick failed", it)
+                Obs.warn(TAG, "submitPick failed", it)
                 error.value = it.message
             }
             isSubmitting.value = false
@@ -274,9 +373,9 @@ class PlayerViewModel(
     // ---- Crowd signals & reports (DESIGN.md §12) ---------------------------
     // Fire-and-forget writes; the backend decides everything (burst
     // detection, votes, quorum). Failures are logged but not surfaced as
-    // blocking errors — one lost press among a crowd is by design survivable.
+    // blocking errors: one lost press among a crowd is survivable by design.
 
-    /** §12.2 — SNAP press while the play is open. */
+    /** §12.2: SNAP press while the play is open. */
     fun sendSnapSignal() {
         val state = uiState.value
         val playId = state.game?.currentPlayId ?: return
@@ -284,20 +383,20 @@ class PlayerViewModel(
         if (state.play?.state != PlayState.OPEN) return
         viewModelScope.launch {
             runCatching { gameRepository.sendReport(gameId, playId, uid, "snap", "") }
-                .onFailure { Log.w(TAG, "snap signal failed", it) }
+                .onFailure { Obs.warn(TAG, "snap signal failed", it) }
         }
     }
 
-    /** §12.2 — kickoff / period markers / commercial mode (momentType from CrowdMoments). */
+    /** §12.2: kickoff / period markers / commercial mode (momentType from CrowdMoments). */
     fun sendMomentSignal(momentType: String) {
         val uid = authRepository.currentUid ?: return
         viewModelScope.launch {
             runCatching { gameRepository.sendMomentSignal(gameId, uid, momentType) }
-                .onFailure { Log.w(TAG, "moment signal $momentType failed", it) }
+                .onFailure { Obs.warn(TAG, "moment signal $momentType failed", it) }
         }
     }
 
-    /** §12.3 — corrigible run/pass report; switching type clears the bucket report echo. */
+    /** §12.3: corrigible run/pass report; switching type clears the bucket report echo. */
     fun reportType(type: String) {
         val state = uiState.value
         val playId = state.game?.currentPlayId ?: return
@@ -306,11 +405,11 @@ class PlayerViewModel(
         crowdReports.value = CrowdReportInputs(playId = playId, reportedType = type, reportedBucket = null)
         viewModelScope.launch {
             runCatching { gameRepository.sendReport(gameId, playId, uid, "type", type) }
-                .onFailure { Log.w(TAG, "type report failed", it) }
+                .onFailure { Obs.warn(TAG, "type report failed", it) }
         }
     }
 
-    /** §12.3 — corrigible outcome-bucket report, within the reported type's list. */
+    /** §12.3: corrigible outcome-bucket report, within the reported type's list. */
     fun reportBucket(bucket: String) {
         val state = uiState.value
         val playId = state.game?.currentPlayId ?: return
@@ -319,7 +418,7 @@ class PlayerViewModel(
         crowdReports.value = crowdReports.value.copy(playId = playId, reportedBucket = bucket)
         viewModelScope.launch {
             runCatching { gameRepository.sendReport(gameId, playId, uid, "result", bucket) }
-                .onFailure { Log.w(TAG, "result report failed", it) }
+                .onFailure { Obs.warn(TAG, "result report failed", it) }
         }
     }
 

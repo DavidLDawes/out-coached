@@ -3,6 +3,7 @@ package com.outcoached.app.ui.monitor
 import app.cash.turbine.test
 import com.outcoached.app.data.model.Game
 import com.outcoached.app.data.model.Play
+import com.outcoached.app.data.model.PlaySettlement
 import com.outcoached.app.data.model.PlayState
 import com.outcoached.app.data.repository.GameRepository
 import com.outcoached.app.data.repository.GameWithId
@@ -10,6 +11,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,6 +74,8 @@ class MonitorViewModelTest {
             MutableStateFlow(Play(state = PlayState.OPEN))
         every { gameRepository.observePlay("game-b", "0003") } returns
             MutableStateFlow(Play(state = PlayState.LOCKED))
+        every { gameRepository.observePlay("game-b", "0002") } returns
+            MutableStateFlow(Play(state = PlayState.SETTLED))
 
         val viewModel = buildViewModel(listOf(gameA, gameB))
         dispatcher.scheduler.advanceUntilIdle()
@@ -132,5 +136,54 @@ class MonitorViewModelTest {
             viewModel.dismissMessage()
             assertNull(awaitItem().actionMessage)
         }
+    }
+
+    // ---- UNDO targets the previous (settled) play --------------------------
+
+    private val settled = Play(state = PlayState.SETTLED, settlement = PlaySettlement())
+
+    @Test
+    fun `undo targets the settled previous play, since settlement already advanced currentPlayId`() = runTest(dispatcher) {
+        val game = GameWithId("game-1", Game(currentPlayId = "0006"))
+        every { gameRepository.observePlay("game-1", "0006") } returns MutableStateFlow(Play(state = PlayState.OPEN))
+        every { gameRepository.observePlay("game-1", "0005") } returns MutableStateFlow(settled)
+
+        val viewModel = buildViewModel(listOf(game))
+        dispatcher.scheduler.advanceUntilIdle()
+
+        val monitored = viewModel.uiState.value.games.single()
+        assertEquals("0005", monitored.undoablePlayId)
+        assertTrue(monitored.canVoid)
+    }
+
+    @Test
+    fun `nothing is undoable when the previous play was voided`() = runTest(dispatcher) {
+        val game = GameWithId("game-1", Game(currentPlayId = "0006"))
+        every { gameRepository.observePlay("game-1", "0006") } returns MutableStateFlow(Play(state = PlayState.OPEN))
+        every { gameRepository.observePlay("game-1", "0005") } returns MutableStateFlow(Play(state = PlayState.VOIDED))
+
+        val viewModel = buildViewModel(listOf(game))
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertNull(viewModel.uiState.value.games.single().undoablePlayId)
+    }
+
+    @Test
+    fun `a game-doc change that doesn't move currentPlayId reuses the existing play listeners`() = runTest(dispatcher) {
+        val games = MutableStateFlow(listOf(GameWithId("game-1", Game(currentPlayId = "0002"))))
+        every { gameRepository.observeCrowdGames() } returns games
+        every { gameRepository.observePlay("game-1", "0002") } returns MutableStateFlow(Play(state = PlayState.OPEN))
+        every { gameRepository.observePlay("game-1", "0001") } returns MutableStateFlow(settled)
+        val viewModel = MonitorViewModel(gameRepository)
+        backgroundScope.launch { viewModel.uiState.collect {} }
+        dispatcher.scheduler.advanceUntilIdle()
+
+        // e.g. an adMode flip or a hold starting: same play, different game doc.
+        games.value = listOf(GameWithId("game-1", Game(currentPlayId = "0002", adMode = "commercial")))
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals("commercial", viewModel.uiState.value.games.single().gameWithId.game.adMode)
+        verify(exactly = 1) { gameRepository.observePlay("game-1", "0002") }
+        verify(exactly = 1) { gameRepository.observePlay("game-1", "0001") }
     }
 }

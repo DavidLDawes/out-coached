@@ -1,14 +1,17 @@
 package com.outcoached.app.notifications
 
 import android.Manifest
+import android.app.PendingIntent
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import com.outcoached.app.MainActivity
 import com.outcoached.app.R
+import com.outcoached.app.util.Obs
 
 private const val TAG = "OutCoachedMessaging"
 
@@ -24,21 +27,31 @@ class OutCoachedMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         val title = message.notification?.title ?: getString(R.string.app_name)
         val body = message.notification?.body ?: return
-        Log.d(TAG, "Notification received: $title / $body")
+        Obs.info(TAG, "Foreground notification received")
 
         val hasPermission = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.POST_NOTIFICATIONS,
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasPermission) {
-            Log.w(TAG, "Notification suppressed — POST_NOTIFICATIONS not granted")
+            Obs.info(TAG, "Notification suppressed — POST_NOTIFICATIONS not granted")
             return
         }
 
+        // Tapping opens the app, matching what the system does for a
+        // background-delivered notification. Without a content intent the
+        // tap did nothing.
+        val openApp = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         val notification = NotificationCompat.Builder(this, getString(R.string.game_notifications_channel_id))
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_stat_notification)
             .setContentTitle(title)
             .setContentText(body)
+            .setContentIntent(openApp)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()

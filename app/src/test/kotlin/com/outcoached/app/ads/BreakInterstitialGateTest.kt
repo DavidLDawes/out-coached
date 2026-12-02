@@ -1,6 +1,10 @@
 package com.outcoached.app.ads
 
+import com.outcoached.app.data.model.Game
+import com.outcoached.app.data.model.GameConfig
+import com.outcoached.app.data.model.GameStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -70,6 +74,62 @@ class BreakInterstitialGateTest {
         sequence.forEach { period ->
             now += 10 * 60_000L // ten minutes between markers
             if (g.onPeriodUpdate(period)) fires++
+        }
+        assertEquals(4, fires)
+    }
+
+    @Test
+    fun `a not-yet-loaded null before the first real value doesn't consume the first-observation guard`() {
+        // GameHomeScreen's game state starts null. Before the fix, null was
+        // treated as the first value, so a mid-break join saw null to "Half"
+        // as a transition and fired immediately.
+        val g = gate()
+        assertFalse(g.onPeriodUpdate(null))
+        assertFalse(g.onPeriodUpdate("Half"))
+        assertTrue(g.onPeriodUpdate("End Q3"))
+    }
+
+    // ---- breakMarkerFor: crowd-run period vocabulary -----------------------
+
+    private fun crowd(status: String, period: String) =
+        Game(status = status, period = period, config = GameConfig(crowdMode = "live"))
+
+    @Test
+    fun `operator-run games pass their period marker through verbatim`() {
+        assertEquals("Half", BreakInterstitialGate.breakMarkerFor(Game(status = GameStatus.LIVE, period = "Half")))
+        assertNull(BreakInterstitialGate.breakMarkerFor(null))
+    }
+
+    @Test
+    fun `crowd-run periods map onto the break they started from`() {
+        assertEquals("", BreakInterstitialGate.breakMarkerFor(crowd(GameStatus.SCHEDULED, "")))
+        assertEquals("", BreakInterstitialGate.breakMarkerFor(crowd(GameStatus.LIVE, "Q1")))
+        assertEquals("End Q1", BreakInterstitialGate.breakMarkerFor(crowd(GameStatus.LIVE, "Q2")))
+        assertEquals("Half", BreakInterstitialGate.breakMarkerFor(crowd(GameStatus.HALFTIME, "Q3")))
+        assertEquals("Half", BreakInterstitialGate.breakMarkerFor(crowd(GameStatus.LIVE, "Q3")))
+        assertEquals("End Q3", BreakInterstitialGate.breakMarkerFor(crowd(GameStatus.LIVE, "Q4")))
+        assertEquals("OT", BreakInterstitialGate.breakMarkerFor(crowd(GameStatus.LIVE, "OT")))
+        assertEquals("End Game", BreakInterstitialGate.breakMarkerFor(crowd(GameStatus.FINAL, "Q4")))
+    }
+
+    @Test
+    fun `a full crowd-run game fires at each of the four breaks`() {
+        // The backend's actual sequence (crowdHandlers.ts): Q1 to Q2, then
+        // halftime with period Q3, then live Q3, Q4, final.
+        val g = gate(minIntervalMillis = 60_000L)
+        val sequence = listOf(
+            crowd(GameStatus.SCHEDULED, ""),
+            crowd(GameStatus.LIVE, "Q1"),
+            crowd(GameStatus.LIVE, "Q2"),
+            crowd(GameStatus.HALFTIME, "Q3"),
+            crowd(GameStatus.LIVE, "Q3"),
+            crowd(GameStatus.LIVE, "Q4"),
+            crowd(GameStatus.FINAL, "Q4"),
+        )
+        var fires = 0
+        sequence.forEach { game ->
+            now += 10 * 60_000L
+            if (g.onPeriodUpdate(BreakInterstitialGate.breakMarkerFor(game))) fires++
         }
         assertEquals(4, fires)
     }

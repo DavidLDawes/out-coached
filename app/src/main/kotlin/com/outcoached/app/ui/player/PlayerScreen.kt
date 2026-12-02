@@ -9,12 +9,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -27,11 +30,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.outcoached.app.ads.AdsController
@@ -39,6 +47,7 @@ import com.outcoached.app.crowd.CrowdMoments
 import com.outcoached.app.data.model.GameStatus
 import com.outcoached.app.data.model.PlayState
 import com.outcoached.app.data.model.PlayType
+import com.outcoached.app.data.model.WagerRevision
 import com.outcoached.app.ui.common.BucketGrid
 import kotlinx.coroutines.delay
 
@@ -51,74 +60,164 @@ import kotlinx.coroutines.delay
 fun PlayerScreen(viewModel: PlayerViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
-    Scaffold { padding ->
+    // Nested inside GameHomeScreen's Scaffold, which already applies the
+    // system-bar insets; applying them again here doubled the top gap.
+    Scaffold(contentWindowInsets = WindowInsets(0)) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                // The ad banner (and, before kickoff, nothing) share the
-                // bottom bar with this content — on a tall play (crowd
-                // controls + reporting expanded) that can leave less room
-                // than the content needs. Scroll rather than clip/obscure.
+                // The ad banner (and, before kickoff, nothing) shares the
+                // bottom bar with this content. On a tall play (crowd
+                // controls and reporting expanded) that can leave less room
+                // than the content needs, so scroll rather than clip. Every
+                // child must therefore be non-lazy (see BucketGrid).
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            // Keep the last banner around so the exit animation has
+            // something to animate; state.resultBanner is already null by then.
+            var lastBanner by remember { mutableStateOf<ResultBanner?>(null) }
+            state.resultBanner?.let { lastBanner = it }
             AnimatedVisibility(
                 visible = state.resultBanner != null,
                 enter = fadeIn() + slideInVertically(),
                 exit = fadeOut() + slideOutVertically(),
             ) {
-                state.resultBanner?.let { banner ->
+                lastBanner?.let { banner ->
                     ResultBannerCard(banner, onDismiss = viewModel::dismissResultBanner)
-                    LaunchedEffect(banner.playId) {
-                        delay(5_000)
-                        viewModel.dismissResultBanner()
-                    }
+                }
+            }
+            state.resultBanner?.let { banner ->
+                LaunchedEffect(banner.dismissKey) {
+                    delay(5_000)
+                    viewModel.dismissResultBanner()
                 }
             }
 
-            // §12.10 — nothing wagerable until kickoff: a crowd-run game
-            // starts "scheduled" with no play document yet, so the wager
-            // picker below would just sit disabled and confusing. Show a
-            // single clear call to action instead.
-            if (state.game?.status == GameStatus.SCHEDULED) {
-                PreKickoffCard(onKickoff = { viewModel.sendMomentSignal(CrowdMoments.KICKOFF) })
-            } else {
-                StatusStrip(
-                    playId = state.game?.currentPlayId.orEmpty(),
-                    playState = state.play?.state ?: PlayState.OPEN,
-                    balance = state.player?.balance ?: 0,
-                    availableToStake = state.availableToStake,
-                )
-
-                TypeSelector(selected = state.selectedType, onSelect = viewModel::selectType)
-
-                BucketGrid(
-                    buckets = state.availableBuckets,
-                    selected = state.selectedBucket,
-                    onSelect = viewModel::selectBucket,
-                    enabled = state.play?.state == PlayState.OPEN,
-                )
-
-                StakeRow(stake = state.stake, onStakeChange = viewModel::setStake)
-
-                Button(
-                    onClick = viewModel::submitPick,
-                    enabled = state.selectedBucket != null &&
-                        state.play?.state == PlayState.OPEN &&
-                        !state.isSubmitting,
-                ) {
-                    Text(if (state.isSubmitting) "Submitting…" else "Lock in pick")
-                }
-
-                if (state.isCrowdRun) {
-                    CrowdControls(state, viewModel)
-                }
+            when (state.game?.status) {
+                // §12.10: nothing is wagerable until kickoff. A crowd-run game
+                // starts "scheduled" with no play document yet, so the wager
+                // picker below would just sit there disabled and confusing.
+                // Show one clear call to action instead.
+                GameStatus.SCHEDULED -> PreKickoffCard(onKickoff = { viewModel.sendMomentSignal(CrowdMoments.KICKOFF) })
+                GameStatus.FINAL -> FinalCard(balance = state.player?.balance)
+                else -> WagerPicker(state, viewModel)
             }
 
-            state.error?.let { Text("Error: $it") }
+            state.error?.let { Text("Error: $it", color = MaterialTheme.colorScheme.error) }
         }
+    }
+}
+
+@Composable
+private fun WagerPicker(state: PlayerUiState, viewModel: PlayerViewModel) {
+    StatusStrip(
+        playId = state.game?.currentPlayId.orEmpty(),
+        period = state.game?.period.orEmpty(),
+        playState = state.play?.state,
+        balance = state.player?.balance ?: 0,
+        availableToStake = state.availableToStake,
+    )
+
+    state.currentWager?.let { wager ->
+        PickChip(
+            wager = wager,
+            playState = state.play?.state,
+            lockWindowSeconds = state.game?.config?.lockWindowSeconds ?: 10,
+        )
+    }
+
+    TypeSelector(selected = state.selectedType, onSelect = viewModel::selectType)
+
+    BucketGrid(
+        buckets = state.availableBuckets,
+        selected = state.selectedBucket,
+        onSelect = viewModel::selectBucket,
+        enabled = state.play?.state == PlayState.OPEN,
+    )
+
+    StakeRow(
+        stake = state.stake,
+        onStakeChange = viewModel::setStake,
+        onAllIn = viewModel::setStakeAllIn,
+    )
+    Text(
+        "Commits ${state.totalCommitment} (${state.stake} on run/pass + ${state.stake} on the bucket)",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    state.stakeError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+
+    Button(onClick = viewModel::submitPick, enabled = state.canSubmit) {
+        Text(
+            when {
+                state.isSubmitting -> "Submitting…"
+                state.currentWager != null -> "Change pick"
+                else -> "Lock in pick"
+            },
+        )
+    }
+
+    if (state.isCrowdRun) {
+        CrowdControls(state, viewModel)
+    }
+}
+
+/**
+ * DESIGN.md §2.2's "safe" indicator. A revision younger than the lock
+ * window won't count if the snap happens now ("pending"); once it has aged
+ * past the window, it's "locked in". This is client-side cosmetics using the
+ * same rule the server applies, so clock skew can make it slightly wrong.
+ * It never gates input (CLAUDE.md rule #4: no client-side lockout).
+ */
+@Composable
+private fun PickChip(wager: WagerRevision, playState: String?, lockWindowSeconds: Int) {
+    val placedAtMillis = wager.placedAt?.toDate()?.time
+    val lockWindowMillis = lockWindowSeconds * 1000L
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(placedAtMillis, lockWindowMillis) {
+        now = System.currentTimeMillis()
+        while (placedAtMillis != null && now - placedAtMillis < lockWindowMillis) {
+            delay(250)
+            now = System.currentTimeMillis()
+        }
+    }
+    val (label, color) = when {
+        playState != null && playState != PlayState.OPEN -> "SNAPPED" to MaterialTheme.colorScheme.surfaceVariant
+        placedAtMillis == null -> "Sending…" to MaterialTheme.colorScheme.tertiaryContainer
+        now - placedAtMillis < lockWindowMillis -> {
+            val secondsLeft = ((lockWindowMillis - (now - placedAtMillis)) / 1000) + 1
+            "Pending (${secondsLeft}s)" to MaterialTheme.colorScheme.tertiaryContainer
+        }
+        else -> "Locked in" to MaterialTheme.colorScheme.primaryContainer
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(color)
+            .padding(12.dp),
+    ) {
+        Text(
+            "Your pick: ${wager.typePick.uppercase()} · ${wager.bucketPick}",
+            style = MaterialTheme.typography.titleSmall,
+        )
+        Text("${wager.typeStake} + ${wager.resultStake} staked · $label")
+    }
+}
+
+/** The game is over: there's nothing left to pick, so show where the player ended up. */
+@Composable
+private fun FinalCard(balance: Long?) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Final", style = MaterialTheme.typography.titleLarge)
+        balance?.let { Text("Your final balance: $it") }
+        Text("See the Leaderboard tab for the final standings.")
     }
 }
 
@@ -167,7 +266,7 @@ private fun CrowdControls(state: PlayerUiState, viewModel: PlayerViewModel) {
         Text("Crowd calls", style = MaterialTheme.typography.titleMedium)
 
         // §12.2 — SNAP, the most frequent signal, biggest button.
-        if (state.play?.state == PlayState.OPEN && game.status != com.outcoached.app.data.model.GameStatus.SCHEDULED) {
+        if (state.play?.state == PlayState.OPEN) {
             Button(onClick = viewModel::sendSnapSignal, modifier = Modifier.fillMaxWidth()) {
                 Text("SNAP — ball is live")
             }
@@ -199,7 +298,7 @@ private fun CrowdControls(state: PlayerUiState, viewModel: PlayerViewModel) {
         // §12.2 — kickoff / period boundaries, contextual to game state.
         val moments = CrowdMoments.availableMoments(game)
         if (moments.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 moments.forEach { moment ->
                     Button(onClick = { viewModel.sendMomentSignal(moment.momentType) }) {
                         Text(moment.label)
@@ -254,9 +353,16 @@ private fun ResultBannerCard(banner: ResultBanner, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun StatusStrip(playId: String, playState: String, balance: Long, availableToStake: Long) {
+private fun StatusStrip(playId: String, period: String, playState: String?, balance: Long, availableToStake: Long) {
     Column {
-        Text("Play $playId — ${playState.uppercase()}")
+        val periodText = period.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
+        Text(
+            if (playId.isEmpty() || playState == null) {
+                "Waiting for the next play$periodText"
+            } else {
+                "Play $playId — ${playState.uppercase()}$periodText"
+            },
+        )
         Text("Balance: $balance  ·  Available: $availableToStake")
     }
 }
@@ -278,15 +384,31 @@ private fun TypeSelector(selected: String, onSelect: (String) -> Unit) {
 }
 
 @Composable
-private fun StakeRow(stake: Long, onStakeChange: (Long) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+private fun StakeRow(stake: Long, onStakeChange: (Long) -> Unit, onAllIn: () -> Unit) {
+    // Local text state so the field can be empty mid-edit; mapping "" to 0
+    // made it impossible to clear and jumped the cursor. It resyncs when the
+    // stake changes from outside (presets, mirroring the current wager).
+    var text by remember { mutableStateOf(stake.toString()) }
+    if ((text.toLongOrNull() ?: 0L) != stake) text = stake.toString()
+
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         OutlinedTextField(
-            value = stake.toString(),
-            onValueChange = { onStakeChange(it.toLongOrNull() ?: 0) },
-            label = { Text("Stake") },
+            value = text,
+            onValueChange = { input ->
+                val digits = input.filter(Char::isDigit).take(9)
+                text = digits
+                onStakeChange(digits.toLongOrNull() ?: 0)
+            },
+            label = { Text("Stake (each pool)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         )
         listOf(10L, 50L, 100L).forEach { preset ->
             Button(onClick = { onStakeChange(preset) }) { Text(preset.toString()) }
         }
+        Button(onClick = onAllIn) { Text("All-in") }
     }
 }

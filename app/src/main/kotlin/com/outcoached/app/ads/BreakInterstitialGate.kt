@@ -1,5 +1,10 @@
 package com.outcoached.app.ads
 
+import com.outcoached.app.data.model.CrowdPeriod
+import com.outcoached.app.data.model.Game
+import com.outcoached.app.data.model.GameStatus
+import com.outcoached.app.data.model.PeriodMarker
+
 /**
  * Decides when a period-marker change justifies a full-screen interstitial.
  * Pure by design (injected clock, no Android/ads imports) so the rules run
@@ -18,13 +23,18 @@ class BreakInterstitialGate(
     private var lastFiredAt: Long? = null
 
     /**
-     * Feed every game-doc emission's period value; true means show an
-     * interstitial now. The first observed value never fires (absorbs
-     * mid-break joins, process restarts, and rotation), re-emissions of the
-     * same value never fire (Firestore listeners can repeat themselves), and
-     * fires are rate-limited by [minIntervalMillis] (operator fat-fingers).
+     * Feed every game-doc emission's break marker (see [breakMarkerFor]);
+     * true means show an interstitial now. `null` means "game not loaded
+     * yet" and is ignored entirely — it must not count as the first
+     * observation, or a mid-break join would see null → "Half" as a
+     * transition and fire immediately. The first *real* value never fires
+     * (absorbs mid-break joins, process restarts, and rotation), re-emissions
+     * of the same value never fire (Firestore listeners can repeat
+     * themselves), and fires are rate-limited by [minIntervalMillis]
+     * (operator fat-fingers).
      */
     fun onPeriodUpdate(period: String?): Boolean {
+        if (period == null && !seenFirst) return false
         val isFirst = !seenFirst
         val changed = period != lastPeriod
         seenFirst = true
@@ -38,8 +48,34 @@ class BreakInterstitialGate(
     }
 
     companion object {
-        // Must match OperatorScreen's period-marker buttons verbatim.
         // "OT" resumes play, so it is deliberately not a break.
-        val BREAK_MARKERS = setOf("End Q1", "Half", "End Q3", "End Game")
+        val BREAK_MARKERS = setOf(PeriodMarker.END_Q1, PeriodMarker.HALF, PeriodMarker.END_Q3, PeriodMarker.END_GAME)
+
+        /**
+         * The most recent break a game has passed, in the operator-marker
+         * vocabulary [onPeriodUpdate] understands, or null if [game] isn't
+         * loaded yet.
+         *
+         * Operator-run games write the markers into `period` verbatim.
+         * Crowd-run games instead advance `period` straight from "Q1" to "Q4"
+         * (DESIGN.md §12.2), and none of those values is a break marker, so
+         * without this mapping crowd games never fired a period-break
+         * interstitial. Each crowd period maps to the break that *started* it,
+         * so the Q1→Q2 transition reads as a change to "End Q1", and a join
+         * partway through Q2 is just the first observation, absorbed as usual.
+         */
+        fun breakMarkerFor(game: Game?): String? {
+            if (game == null) return null
+            if (!game.isCrowdRun) return game.period
+            return when {
+                game.status == GameStatus.FINAL -> PeriodMarker.END_GAME
+                game.status == GameStatus.HALFTIME -> PeriodMarker.HALF
+                game.period == CrowdPeriod.Q2 -> PeriodMarker.END_Q1
+                game.period == CrowdPeriod.Q3 -> PeriodMarker.HALF
+                game.period == CrowdPeriod.Q4 -> PeriodMarker.END_Q3
+                game.period == CrowdPeriod.OT -> PeriodMarker.OT
+                else -> "" // scheduled, or Q1: no break passed yet
+            }
+        }
     }
 }

@@ -14,6 +14,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
@@ -35,8 +38,22 @@ fun AdBanner(modifier: Modifier = Modifier) {
 
     val activity = LocalActivity.current
     val adView = remember { mutableStateOf<AdView?>(null) }
-    DisposableEffect(Unit) {
-        onDispose { adView.value?.destroy() }
+    // AdMob expects pause/resume to follow the host lifecycle, so the banner
+    // stops refreshing while the app is in the background.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> adView.value?.pause()
+                Lifecycle.Event.ON_RESUME -> adView.value?.resume()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            adView.value?.destroy()
+        }
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
