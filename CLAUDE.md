@@ -99,7 +99,9 @@ if the boundary ever blurs, stop and re-read DESIGN.md §10.
   between plays. It's allowed only in two forms: (a) the player's own
   COMMERCIAL button, which is user-initiated, and (b) a crowd-confirmed
   `adMode` flip, which must skip anyone who touched the wager UI within
-  `lockWindowSeconds` (`WagerActivityTracker`). Don't "fix" those paths
+  `lockWindowSeconds` (`WagerActivityTracker`). Within one crowd-confirmed
+  break, `CommercialBreakSession` allows at most `maxChained` (1) follow-up
+  ads under the same conditions. Don't "fix" those paths
   into the period gate, and don't add a third. Any other new ad surface must
   still prove it can't fire between a play's OPEN and SETTLED states.
 - Debug builds must always resolve Google's public test ad unit IDs
@@ -159,6 +161,17 @@ has test coverage against the worked examples in DESIGN.md §4.3.
   `collectAsStateWithLifecycle()`, not plain `collectAsState()` — otherwise
   Firestore listeners keep running (and billing/consent/ads keep reacting)
   while the app is backgrounded.
+- In-game screens share **one** game-doc listener: `GameSessionViewModel`
+  (scoped to the `game/{gameId}` entry) owns it, and tab ViewModels take
+  it as `gameSource` rather than calling `observeGame` themselves. Inside a
+  ViewModel, `shareIn` any flow that feeds more than one chain, and tag
+  per-play flows with their playId, so a new `currentPlayId` is never paired
+  with the previous play's state.
+- Screens with a `verticalScroll` parent must not contain lazy layouts
+  (`LazyColumn`/`LazyVerticalGrid`). That crashed the player screen once;
+  `BucketGrid` is deliberately non-lazy. Robolectric Compose smoke tests
+  (`*ScreenTest`, plain `testDebugUnitTest`) cover the player and operator
+  screens. Extend them when you change a screen's layout.
 - `remember(key) { repository.observeX(key) }` a Flow before collecting it,
   never call `observe*()` directly inline in a composable — `collectAsState`/
   `collectAsStateWithLifecycle` key on the Flow *instance*, so a bare call

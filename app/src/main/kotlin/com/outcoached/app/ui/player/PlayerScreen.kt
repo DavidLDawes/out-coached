@@ -26,6 +26,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -138,13 +139,9 @@ private fun WagerPicker(state: PlayerUiState, viewModel: PlayerViewModel) {
         enabled = state.play?.state == PlayState.OPEN,
     )
 
-    StakeRow(
-        stake = state.stake,
-        onStakeChange = viewModel::setStake,
-        onAllIn = viewModel::setStakeAllIn,
-    )
+    StakeRow(state, viewModel)
     Text(
-        "Commits ${state.totalCommitment} (${state.stake} on run/pass + ${state.stake} on the bucket)",
+        "Commits ${state.totalCommitment} (${state.typeStake} on run/pass + ${state.resultStake} on the bucket)",
         style = MaterialTheme.typography.bodySmall,
     )
     state.stakeError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -383,32 +380,50 @@ private fun TypeSelector(selected: String, onSelect: (String) -> Unit) {
     }
 }
 
+/**
+ * DESIGN.md §4.1/§7.1: one amount on both pools by default, with presets and
+ * all-in; "Split stakes" expands it to separate run/pass and bucket amounts.
+ */
 @Composable
-private fun StakeRow(stake: Long, onStakeChange: (Long) -> Unit, onAllIn: () -> Unit) {
-    // Local text state so the field can be empty mid-edit; mapping "" to 0
-    // made it impossible to clear and jumped the cursor. It resyncs when the
-    // stake changes from outside (presets, mirroring the current wager).
-    var text by remember { mutableStateOf(stake.toString()) }
-    if ((text.toLongOrNull() ?: 0L) != stake) text = stake.toString()
-
+private fun StakeRow(state: PlayerUiState, viewModel: PlayerViewModel) {
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        OutlinedTextField(
-            value = text,
-            onValueChange = { input ->
-                val digits = input.filter(Char::isDigit).take(9)
-                text = digits
-                onStakeChange(digits.toLongOrNull() ?: 0)
-            },
-            label = { Text("Stake (each pool)") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        )
-        listOf(10L, 50L, 100L).forEach { preset ->
-            Button(onClick = { onStakeChange(preset) }) { Text(preset.toString()) }
+        if (state.isSplit) {
+            StakeField(label = "Run/pass stake", value = state.typeStake, onChange = viewModel::setTypeStake)
+            StakeField(label = "Bucket stake", value = state.resultStake, onChange = viewModel::setResultStake)
+        } else {
+            StakeField(label = "Stake (each pool)", value = state.stake, onChange = viewModel::setStake)
+            listOf(10L, 50L, 100L).forEach { preset ->
+                Button(onClick = { viewModel.setStake(preset) }) { Text(preset.toString()) }
+            }
         }
-        Button(onClick = onAllIn) { Text("All-in") }
+        Button(onClick = viewModel::setStakeAllIn) { Text("All-in") }
     }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Switch(checked = state.isSplit, onCheckedChange = viewModel::setSplit)
+        Text("Split stakes", style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun StakeField(label: String, value: Long, onChange: (Long) -> Unit) {
+    // Local text state so the field can be empty mid-edit; mapping "" to 0
+    // made it impossible to clear and jumped the cursor. It resyncs when the
+    // value changes from outside (presets, all-in, mirroring the current wager).
+    var text by remember { mutableStateOf(value.toString()) }
+    if ((text.toLongOrNull() ?: 0L) != value) text = value.toString()
+
+    OutlinedTextField(
+        value = text,
+        onValueChange = { input ->
+            val digits = input.filter(Char::isDigit).take(9)
+            text = digits
+            onChange(digits.toLongOrNull() ?: 0)
+        },
+        label = { Text(label) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+    )
 }

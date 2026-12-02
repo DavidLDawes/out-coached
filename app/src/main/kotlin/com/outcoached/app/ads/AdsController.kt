@@ -15,6 +15,8 @@ import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
 import com.outcoached.app.AppContainer
 import com.outcoached.app.R
 import com.outcoached.app.util.Obs
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 private const val TAG = "AdsController"
 
@@ -29,6 +31,10 @@ object AdsController {
     // that assumption is ever wrong, at negligible cost.
     @Volatile private var initialized = false
     @Volatile private var interstitial: InterstitialAd? = null
+        set(value) {
+            field = value
+            _interstitialReady.value = value != null
+        }
     @Volatile private var interstitialLoadedAt = 0L
     @Volatile private var loading = false
 
@@ -39,6 +45,11 @@ object AdsController {
      * which would fail.
      */
     private const val INTERSTITIAL_MAX_AGE_MILLIS = 55 * 60_000L
+
+    private val _interstitialReady = MutableStateFlow(false)
+
+    /** Whether a preloaded interstitial is waiting; drives chained ads within a commercial break (§12.8). */
+    val interstitialReady: StateFlow<Boolean> = _interstitialReady
 
     private val isPremium get() = AppContainer.premiumRepository.isPremium.value
 
@@ -89,33 +100,41 @@ object AdsController {
         )
     }
 
+    private fun isExpired() = SystemClock.elapsedRealtime() - interstitialLoadedAt > INTERSTITIAL_MAX_AGE_MILLIS
+
     /**
      * Shows the preloaded interstitial if one is ready; otherwise skips this
      * break entirely and kicks a preload so the next break has one. Never
-     * blocks waiting for a load — a late interstitial would collide with
-     * play resuming, which is worse than showing nothing.
+     * blocks waiting for a load: a late interstitial would collide with play
+     * resuming, which is worse than showing nothing.
+     *
+     * @param onDone called once the ad is dismissed or fails to show (only
+     *   if this returned true).
+     * @return whether an ad was actually shown.
      */
-    private fun isExpired() = SystemClock.elapsedRealtime() - interstitialLoadedAt > INTERSTITIAL_MAX_AGE_MILLIS
-
-    fun showInterstitialIfReady(activity: Activity) {
-        if (isPremium) return
+    fun showInterstitialIfReady(activity: Activity, onDone: () -> Unit = {}): Boolean {
+        if (isPremium) return false
         val ad = interstitial?.takeUnless { isExpired() }
         if (ad == null) {
             interstitial = null
             preloadInterstitial(activity)
-            return
+            return false
         }
         interstitial = null
+        val appContext = activity.applicationContext
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdDismissedFullScreenContent() {
-                preloadInterstitial(activity.applicationContext)
+                onDone()
+                preloadInterstitial(appContext)
             }
 
             override fun onAdFailedToShowFullScreenContent(error: AdError) {
                 Obs.warn(TAG, "Interstitial failed to show: ${error.message} (code ${error.code})")
-                preloadInterstitial(activity.applicationContext)
+                onDone()
+                preloadInterstitial(appContext)
             }
         }
         ad.show(activity)
+        return true
     }
 }

@@ -211,6 +211,14 @@ independent win conditions; independent stakes fall out naturally and let a
 player go big on run/pass while taking a flyer on the bucket. Easy to collapse
 to a single stake later if play-testing says two numbers is too fiddly.)
 
+> **[As-built]** The player screen's stake row puts one amount on both
+> pools by default, with 10/50/100 presets and **All-in** (half the balance
+> on each pool). A **Split stakes** switch exposes separate run/pass and
+> bucket amounts, and All-in then keeps their proportions. The client shows
+> the total commitment and blocks a submit that exceeds the balance or puts
+> a nonzero stake below `minStake` on either pool. The server still clamps
+> at settlement (§4.4).
+
 Stakes are deducted from balance when the play settles, not when placed
 (see §4.4). A player may skip a play entirely, or stake 0 on one of the pools.
 
@@ -1088,6 +1096,14 @@ period-marker interstitials alone miss (§10.1).
   call — start with 1, consider up to 2–3) rather than reusing the
   period-marker case's 3-minute rate limit, which exists to space out
   *separate* breaks, not ads within one already-confirmed break.
+
+  > **[As-built]** `CommercialBreakSession` (client): one opening
+  > interstitial on the flip to commercial, plus at most **1** chained
+  > interstitial, and only if the opener was actually shown and dismissed,
+  > the game is still in commercial mode, a preloaded ad is ready, and the
+  > player hasn't touched the wager UI within `lockWindowSeconds`. A break
+  > whose opener didn't show never chains (no "late first ad"). Raise
+  > `maxChained` toward 2–3 only with data.
 
 **Lower trust bar than SNAP/type/result, deliberately.** Nothing here
 affects settlement, wagers, or the ledger, so none of §12.6's quorum/Sybil

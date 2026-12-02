@@ -17,9 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -35,6 +33,7 @@ import com.outcoached.app.AppContainer
 import com.outcoached.app.ads.AdBanner
 import com.outcoached.app.ads.AdsController
 import com.outcoached.app.ads.BreakInterstitialGate
+import com.outcoached.app.ads.CommercialBreakSession
 import com.outcoached.app.ads.ConsentManager
 import com.outcoached.app.ads.WagerActivityTracker
 import com.outcoached.app.data.model.AdMode
@@ -59,13 +58,12 @@ private const val ROUTE_OPERATOR = "operator"
 @Composable
 fun GameHomeScreen(gameId: String) {
     val navController = rememberNavController()
-    // remember(gameId), not a bare call: collectAsState keys its underlying
-    // produceState on the Flow *instance*, so calling observeGame() directly
-    // here would build a new callbackFlow (and re-add and re-remove the
-    // Firestore snapshot listener) on every recomposition, not just when
-    // gameId actually changes.
-    val gameFlow = remember(gameId) { AppContainer.gameRepository.observeGame(gameId) }
-    val game by gameFlow.collectAsStateWithLifecycle(initialValue = null)
+    // One game-doc listener for this screen and every tab, scoped to the
+    // game/{gameId} back-stack entry (see GameSessionViewModel).
+    val session: GameSessionViewModel = viewModel(
+        factory = GameSessionViewModel.Factory(gameId, AppContainer.gameRepository),
+    )
+    val game by session.game.collectAsStateWithLifecycle(initialValue = null)
     val uid = AppContainer.authRepository.currentUid
     val isOperator = uid != null && game?.operatorUids?.contains(uid) == true
 
@@ -92,19 +90,27 @@ fun GameHomeScreen(gameId: String) {
 
     // §12.8: crowd-confirmed commercial mode forces an interstitial, but
     // never onto someone who just touched the wager UI (they're plausibly
-    // watching a live play, not missing a real break). The first emission is
-    // absorbed the same way BreakInterstitialGate absorbs mid-break joins.
+    // watching a live play, not missing a real break), and can chain one
+    // more within the same break. CommercialBreakSession holds the rules. An
+    // absent adMode field means "game", and normalizing it here matters: a
+    // raw null used to look like "not observed yet", so a game's *first*
+    // commercial break never fired.
     val lockWindowMillis = (game?.config?.lockWindowSeconds ?: 10) * 1000L
-    var seenAdMode by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(game?.adMode) {
-        val newMode = game?.adMode
-        val isFirstObservation = seenAdMode == null && newMode != null
-        val changedToCommercial = seenAdMode != null && seenAdMode != newMode && newMode == AdMode.COMMERCIAL
-        seenAdMode = newMode ?: seenAdMode
-        if (changedToCommercial && !isFirstObservation && activity != null &&
+    val commercialSession = remember { CommercialBreakSession() }
+    val adMode = game?.let { it.adMode ?: AdMode.GAME }
+    LaunchedEffect(adMode) {
+        if (commercialSession.onAdModeUpdate(adMode) && activity != null &&
             !WagerActivityTracker.interactedWithin(lockWindowMillis)
         ) {
-            AdsController.showInterstitialIfReady(activity)
+            if (AdsController.showInterstitialIfReady(activity, commercialSession::onDone)) commercialSession.onShown()
+        }
+    }
+    val interstitialReady by AdsController.interstitialReady.collectAsStateWithLifecycle()
+    LaunchedEffect(interstitialReady, adMode) {
+        if (activity != null &&
+            commercialSession.shouldChain(interstitialReady, WagerActivityTracker.interactedWithin(lockWindowMillis))
+        ) {
+            if (AdsController.showInterstitialIfReady(activity, commercialSession::onDone)) commercialSession.onShown()
         }
     }
 
@@ -134,7 +140,12 @@ fun GameHomeScreen(gameId: String) {
         ) {
             composable(ROUTE_PLAY) {
                 val vm: PlayerViewModel = viewModel(
-                    factory = PlayerViewModel.Factory(gameId, AppContainer.gameRepository, AppContainer.authRepository),
+                    factory = PlayerViewModel.Factory(
+                        gameId,
+                        AppContainer.gameRepository,
+                        AppContainer.authRepository,
+                        gameSource = session.game,
+                    ),
                 )
                 PlayerScreen(vm)
             }
@@ -151,7 +162,7 @@ fun GameHomeScreen(gameId: String) {
             composable(ROUTE_OPERATOR) {
                 if (isOperator) {
                     val vm: OperatorViewModel = viewModel(
-                        factory = OperatorViewModel.Factory(gameId, AppContainer.gameRepository),
+                        factory = OperatorViewModel.Factory(gameId, AppContainer.gameRepository, gameSource = session.game),
                     )
                     OperatorScreen(vm)
                 } else {

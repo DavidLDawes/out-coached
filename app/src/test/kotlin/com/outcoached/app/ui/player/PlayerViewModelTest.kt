@@ -453,4 +453,108 @@ class PlayerViewModelTest {
         val corrected = original.copy(resultBucket = "1", resultCorrect = false, delta = -20, settledAtMillis = 2_000)
         assertFalse(original.dismissKey == corrected.dismissKey)
     }
+
+    // ---- Split stakes (DESIGN.md §4.1) -------------------------------------
+
+    @Test
+    fun `split stakes are placed independently and validated on their sum`() = runTest(dispatcher) {
+        val viewModel = buildViewModel() // balance 500
+        dispatcher.scheduler.advanceUntilIdle()
+        viewModel.selectBucket("5+")
+        viewModel.setSplit(true)
+        viewModel.setTypeStake(300)
+        viewModel.setResultStake(50)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertTrue(state.isSplit)
+        assertEquals(350, state.totalCommitment)
+        assertNull(state.stakeError)
+
+        viewModel.submitPick()
+        dispatcher.scheduler.advanceUntilIdle()
+        coVerify(exactly = 1) { gameRepository.placeWager(gameId, "0001", uid, PlayType.RUN, "5+", 300, 50) }
+    }
+
+    @Test
+    fun `split stakes over the balance or below the minimum are rejected`() = runTest(dispatcher) {
+        every { gameRepository.observeGame(gameId) } returns MutableStateFlow(game.copy(config = game.config.copy(minStake = 5)))
+        val viewModel = buildViewModel() // balance 500
+        dispatcher.scheduler.advanceUntilIdle()
+        viewModel.setSplit(true)
+
+        viewModel.setTypeStake(400)
+        viewModel.setResultStake(200)
+        dispatcher.scheduler.advanceUntilIdle()
+        assertNotNull(viewModel.uiState.value.stakeError)
+
+        viewModel.setTypeStake(100)
+        viewModel.setResultStake(2)
+        dispatcher.scheduler.advanceUntilIdle()
+        assertNotNull(viewModel.uiState.value.stakeError)
+
+        viewModel.setResultStake(0) // sitting the bucket pool out is fine
+        dispatcher.scheduler.advanceUntilIdle()
+        assertNull(viewModel.uiState.value.stakeError)
+    }
+
+    @Test
+    fun `turning the split off evens the stakes back to the type stake`() = runTest(dispatcher) {
+        val viewModel = buildViewModel()
+        dispatcher.scheduler.advanceUntilIdle()
+        viewModel.setSplit(true)
+        viewModel.setTypeStake(40)
+        viewModel.setResultStake(10)
+        viewModel.setSplit(false)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertFalse(state.isSplit)
+        assertEquals(40, state.typeStake)
+        assertEquals(40, state.resultStake)
+    }
+
+    @Test
+    fun `all-in with split stakes keeps their proportions and uses the whole balance`() = runTest(dispatcher) {
+        val viewModel = buildViewModel() // balance 500
+        dispatcher.scheduler.advanceUntilIdle()
+        viewModel.setSplit(true)
+        viewModel.setTypeStake(30)
+        viewModel.setResultStake(10)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.setStakeAllIn()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(375, state.typeStake)
+        assertEquals(125, state.resultStake)
+        assertNull(state.stakeError)
+    }
+
+    @Test
+    fun `an existing uneven wager is mirrored as a split`() = runTest(dispatcher) {
+        every { gameRepository.observeOwnWagerRevisions(gameId, "0001", uid) } returns MutableStateFlow(
+            listOf(WagerRevision(playerUid = uid, typePick = PlayType.RUN, bucketPick = "1", typeStake = 60, resultStake = 5)),
+        )
+        val viewModel = buildViewModel()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertTrue(state.isSplit)
+        assertEquals(60, state.typeStake)
+        assertEquals(5, state.resultStake)
+    }
+
+    @Test
+    fun `a game source passed in replaces the ViewModel's own game listener`() = runTest(dispatcher) {
+        every { authRepository.currentUid } returns uid
+        val shared = MutableStateFlow(game)
+        val viewModel = PlayerViewModel(gameId, gameRepository, authRepository, gameSource = shared)
+        backgroundScope.launch { viewModel.uiState.collect {} }
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals("0001", viewModel.uiState.value.game?.currentPlayId)
+        io.mockk.verify(exactly = 0) { gameRepository.observeGame(any()) }
+    }
 }
