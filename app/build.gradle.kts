@@ -22,7 +22,11 @@ val keystoreProperties = Properties().apply {
 
 android {
     namespace = "com.outcoached.app"
-    compileSdk = 37
+    // Compose 1.13 (BOM 2026.11+) requires compiling against 37.1; compileSdk
+    // is independent of targetSdk, so this opts into no new runtime behavior.
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "com.outcoached.app"
