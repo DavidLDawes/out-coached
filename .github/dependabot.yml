@@ -7,10 +7,15 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
 
   # Keeps the workflow actions (checkout, setup-java, setup-gradle,
-  # upload-artifact, dependency-submission) patched too.
+  # upload-artifact, dependency-submission) patched too. Actions are pinned
+  # to commit SHAs in ci.yml; this entry proposes the SHA bumps.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
