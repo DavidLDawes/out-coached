@@ -15,7 +15,7 @@ mockk = "1.14.13"
 turbine = "1.2.1"
 robolectric = "4.18.1"
 playServicesAds = "25.5.0"
-billing = "9.1.0"
+billing = "9.2.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
