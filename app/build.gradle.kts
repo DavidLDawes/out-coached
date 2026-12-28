@@ -130,6 +130,18 @@ configurations.all {
             useVersion("33.7.2-$flavor")
             because("Dependabot: GHSA-xxph-c9ww-hj94 (CVE-2026-102554) patched in 33.7.2")
         }
+        // AGP's lint tooling (androidLintTool) resolves Bouncy Castle 1.80.2,
+        // out of reach of the root build.gradle.kts buildscript pins. Tooling
+        // only; never in the APK. Raises just pre-1.85 requests, and moves
+        // bcprov/bcpkix/bcutil together because they must match. Prune once
+        // AGP depends on >= 1.85 itself.
+        if (requested.group == "org.bouncycastle" && requested.name.endsWith("-jdk18on")) {
+            val minor = requested.version?.removePrefix("1.")?.substringBefore('.')?.toIntOrNull()
+            if (minor != null && minor < 85) {
+                useVersion("1.87")
+                because("Dependabot: GHSA-cggx-vw4r-j93f patched in 1.85")
+            }
+        }
     }
 }
 
